@@ -1,0 +1,8 @@
+streamlit~=1.38
+SQLAlchemy~=2.0
+pydantic~=2.8
+pandas~=2.2
+pypdf~=4.3
+rapidfuzz~=3.9
+plotly~=5.24
+python-json-logger~=2.0

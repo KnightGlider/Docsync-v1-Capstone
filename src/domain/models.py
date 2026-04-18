@@ -1,0 +1,329 @@
+"""Pydantic DTOs and internal dataclasses. Authoritative per API Contract §6.
+
+Exposed here so every layer shares the same shapes. Services accept and return
+these models; the UI never constructs raw dicts for cross-layer calls.
+"""
+
+from __future__ import annotations
+
+from datetime import date, datetime
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from src.domain.enums import DocStatus, TextDiffStatus
+
+# --- Projects ---------------------------------------------------------------
+
+
+class ProjectCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    base_path: str
+    client: str | None = None
+    head_contractor: str | None = None
+    package_code: str | None = None
+
+
+class ProjectRead(BaseModel):
+    project_id: str
+    name: str
+    base_path: str
+    client: str | None = None
+    head_contractor: str | None = None
+    package_code: str | None = None
+    created_at: datetime
+    updated_at: datetime
+
+
+# --- Register ---------------------------------------------------------------
+
+
+class DocumentPatch(BaseModel):
+    title: str | None = None
+    family_id: str | None = None
+    revision: str | None = Field(default=None, max_length=6)
+    status: DocStatus | None = None
+    level: str | None = None
+    discipline: str | None = None
+    notes: str | None = None
+
+
+class ParsedFilename(BaseModel):
+    level: str | None = None
+    discipline: str | None = None
+    revision: str | None = None
+    title: str | None = None
+    family_id_suggested: str | None = None
+    issue_date: date | None = None
+    equipment_tag: str | None = None
+
+
+class DocumentRead(BaseModel):
+    document_id: str
+    project_id: str
+    family_id: str | None = None
+    title: str | None = None
+    filename: str
+    stored_path: str
+    level: str | None = None
+    discipline: str | None = None
+    status: DocStatus
+    current_rev: str | None = None
+    manual_override: bool = False
+    created_at: datetime
+    updated_at: datetime
+
+
+class DocumentFilters(BaseModel):
+    discipline: str | None = None
+    status: DocStatus | None = None
+    family_id: str | None = None
+    search: str | None = None
+    limit: int = 50
+    cursor: str | None = None
+
+
+# --- Compare ----------------------------------------------------------------
+
+
+class CompareRequest(BaseModel):
+    left_version_id: str
+    right_version_id: str
+    include_text_diff: bool = True
+
+
+class MetadataChange(BaseModel):
+    field: str
+    before: str | None = None
+    after: str | None = None
+
+
+class CompareSummary(BaseModel):
+    metadata_changes: list[MetadataChange]
+    text_diff_status: TextDiffStatus
+    text_diff_reason: str | None = None
+    likely_changed_sections: int | None = None
+
+
+class CompareResult(BaseModel):
+    compare_id: str
+    summary: CompareSummary
+    report_path: str | None = None
+
+
+class ExportResult(BaseModel):
+    compare_id: str
+    report_path: str
+    csv_path: str
+
+
+# --- Tags -------------------------------------------------------------------
+
+
+class TagSourcePaths(BaseModel):
+    source_a_path: str
+    source_b_path: str
+    source_c_path: str
+
+
+class TagImportResult(BaseModel):
+    run_id: str
+    source_a_count: int
+    source_b_count: int
+    source_c_count: int
+
+
+class TagReconcileRequest(BaseModel):
+    source_a_path: str
+    source_b_path: str
+    source_c_path: str
+    similarity_threshold: float = Field(default=0.88, ge=0.0, le=1.0)
+
+
+class TagSuggestion(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    mapping_id: str
+    from_tag: str = Field(alias="from")
+    to_tag: str = Field(alias="to")
+    rule_applied: str
+    confidence: float = Field(ge=0.0, le=1.0)
+    sources_present: dict[str, bool]
+
+
+class TagReconcileResult(BaseModel):
+    run_id: str
+    summary: dict
+    suggestions: list[TagSuggestion]
+
+
+class TagApproveRequest(BaseModel):
+    approved_mapping_ids: list[str]
+    actor: str
+
+
+class TagApproveResult(BaseModel):
+    run_id: str
+    approved: bool
+    approved_at: datetime
+    outputs: dict[str, str]
+    audit_id: str
+
+
+# --- Commissioning ----------------------------------------------------------
+
+
+class PackAttachment(BaseModel):
+    source: Literal["register", "browse"]
+    document_id: str | None = None
+    path: str | None = None
+
+
+class RefrigerantRecord(BaseModel):
+    refrigerant_type: str
+    charge_kg: float = Field(gt=0)
+    arc_licence_no: str
+    technician_name: str
+    record_date: date
+
+
+class CommissioningPackRequest(BaseModel):
+    area_or_system: str
+    checklist_template: str
+    attachments: list[PackAttachment]
+    merge_pdfs: bool = False
+    refrigerant_record: RefrigerantRecord | None = None
+
+
+class CommissioningPackResult(BaseModel):
+    pack_id: str
+    output_path: str
+    merged_pdf: str | None = None
+    manifest: str
+    missing_items: list[str]
+    refrigerant_record_id: str | None = None
+    audit_id: str
+
+
+# --- Procurement ------------------------------------------------------------
+
+
+class ProcurementItem(BaseModel):
+    item_name: str
+    lead_days: int = Field(ge=0, le=365)
+    need_date: date
+    deposit_pct: float = Field(ge=0, le=100)
+    delivery_pct: float = Field(ge=0, le=100)
+    buffer_days: int = Field(ge=0, le=90, default=0)
+    total_cost: float = Field(ge=0)
+
+
+class CashflowEvent(BaseModel):
+    event_date: date
+    amount: float
+    type: Literal["inflow", "outflow"]
+    note: str | None = None
+
+
+class ProcurementPlanRequest(BaseModel):
+    items: list[ProcurementItem]
+    cashflow_events: list[CashflowEvent] = []
+    window_start: date | None = None
+    window_end: date | None = None
+
+
+class ProcurementItemResult(BaseModel):
+    item_name: str
+    order_by_date: date
+    deposit_outflow: dict
+    delivery_outflow: dict
+    risk_flag: bool
+    risk_reason: str | None = None
+    mitigation_prompt: str | None = None
+
+
+class NegativeWindow(BaseModel):
+    start: date
+    end: date
+    duration_days: int
+    max_shortfall: float
+
+
+class ProcurementPlanResult(BaseModel):
+    plan_id: str
+    items: list[ProcurementItemResult]
+    cashflow_series: list[dict]
+    negative_windows: list[NegativeWindow]
+
+
+# --- Audit & rollback -------------------------------------------------------
+
+
+class RollbackRequest(BaseModel):
+    workflow_type: Literal["tag_reconciliation", "commissioning_pack"]
+    target_run_id: str
+
+
+class RollbackResult(BaseModel):
+    rolled_back: bool
+    restored_snapshot: str
+    audit_id: str
+
+
+class AuditEventRead(BaseModel):
+    audit_id: str
+    project_id: str | None = None
+    event_type: str
+    actor: str
+    occurred_at: datetime
+    payload: dict
+    correlation_id: str | None = None
+
+
+# --- HVAC extensions (P1) ---------------------------------------------------
+
+
+class EquipmentItem(BaseModel):
+    tag: str
+    equipment_type: str | None = None
+    manufacturer: str | None = None
+    model: str | None = None
+    serial_no: str | None = None
+    location: str | None = None
+    duty_description: str | None = None
+    capacity_kw: float | None = None
+    refrigerant_type: str | None = None
+    refrigerant_charge_kg: float | None = None
+
+
+class RfiCreate(BaseModel):
+    number: str | None = None
+    title: str
+    raised_date: date
+    raised_by: str | None = None
+    query_text: str | None = None
+    related_drawing_id: str | None = None
+    related_equipment_tag: str | None = None
+    response_due_date: date | None = None
+
+
+class RfiPatch(BaseModel):
+    status: Literal["Open", "In Progress", "Answered", "Closed"] | None = None
+    closed_date: date | None = None
+    closed_by: str | None = None
+
+
+class DefectCreate(BaseModel):
+    location: str | None = None
+    equipment_tag: str | None = None
+    description: str
+    severity: Literal["Low", "Medium", "High", "Critical"]
+    raised_date: date
+    target_close_date: date | None = None
+    photo_path: str | None = None
+
+
+class DefectPatch(BaseModel):
+    status: Literal["Open", "In Progress", "Closed"] | None = None
+    closed_date: date | None = None
+    resolution_notes: str | None = None

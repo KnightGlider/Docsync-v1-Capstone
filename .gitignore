@@ -1,0 +1,51 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.coverage
+.coverage.*
+htmlcov/
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
+build/
+dist/
+
+# Virtual envs
+.venv/
+venv/
+env/
+
+# Local environment / secrets
+.env
+
+# App data (never commit user files)
+data/db/*.sqlite
+data/db/*.sqlite-journal
+data/db/*.sqlite-wal
+data/db/*.sqlite-shm
+data/projects/*/
+data/logs/*.log
+data/logs/*.log.*
+!data/projects/.gitkeep
+!data/logs/.gitkeep
+
+# Generated outputs
+outputs/compare/*/
+outputs/tags/*/
+outputs/packs/*/
+outputs/procurement/*/
+!outputs/**/.gitkeep
+
+# Extracted spec text (local-only working copies)
+_specs/
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Claude Code local session state
+.claude/
