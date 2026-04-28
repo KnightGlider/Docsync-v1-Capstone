@@ -1,0 +1,9 @@
+item,required,category,notes
+Pre-start checklist,Y,certificates,
+Installation certificate,Y,certificates,
+TAB report,Y,tab_reports,
+ARC refrigerant record,Y,refrigerant,Required for refrigerant-bearing equipment
+O&M manual,Y,om_manuals,
+As-built drawings,Y,drawings,
+Hydrostatic test certificate,Y,certificates,
+Vibration / noise test report,N,tab_reports,

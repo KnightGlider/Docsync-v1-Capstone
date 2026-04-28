@@ -54,6 +54,7 @@ class EventType(StrEnum):
     PROJECT_CREATE = "project_create"
     DOCUMENT_UPLOAD = "document_upload"
     DOCUMENT_PATCH = "document_patch"
+    COMPARE_RUN = "compare_run"
     COMPARE_EXPORT = "compare_export"
     TAG_RECONCILE = "tag_reconcile"
     TAG_APPROVE = "tag_approve"

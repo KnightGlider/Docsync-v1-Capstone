@@ -12,7 +12,7 @@ import streamlit as st
 from src.infrastructure.logging_utils import get_logger
 from src.persistence.db import init_db
 from src.persistence.migrations import apply_migrations
-from src.ui import home, register
+from src.ui import commissioning, compare, home, register, tags
 from src.ui._components import render_sidebar
 
 log = get_logger(__name__)
@@ -20,9 +20,10 @@ log = get_logger(__name__)
 PAGES = {
     "Home / Dashboard": home.render,
     "Document Register": register.render,
+    "Revision Compare": compare.render,
+    "Tag Reconciliation": tags.render,
+    "Commissioning Pack": commissioning.render,
     # Future modules (one per session, Playbook §4):
-    # "Revision Compare":   compare.render,
-    # "Tag Reconciliation": tags.render,
     # "Commissioning Pack": commissioning.render,
     # "Procurement Planner": procurement.render,
     # "Audit Log":          audit.render,

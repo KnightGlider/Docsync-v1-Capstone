@@ -83,6 +83,18 @@ class DocumentFilters(BaseModel):
     cursor: str | None = None
 
 
+class VersionSummary(BaseModel):
+    """Lightweight row for compare pickers. Joins documents + document_versions."""
+
+    version_id: str
+    document_id: str
+    family_id: str | None = None
+    filename: str
+    revision: str | None = None
+    issue_date: date | None = None
+    upload_date: datetime
+
+
 # --- Compare ----------------------------------------------------------------
 
 
@@ -174,9 +186,18 @@ class TagApproveResult(BaseModel):
 
 
 class PackAttachment(BaseModel):
+    """A file attached to a commissioning pack.
+
+    `checklist_item` binds this attachment to a checklist row so FR-7.4
+    (missing-item detection) is computable. The base API spec (§6) omits this
+    field; we add it locally because the spec is silent on how the service
+    knows which item an attachment satisfies. Flagged in CLAUDE.md.
+    """
+
     source: Literal["register", "browse"]
     document_id: str | None = None
     path: str | None = None
+    checklist_item: str | None = None
 
 
 class RefrigerantRecord(BaseModel):
