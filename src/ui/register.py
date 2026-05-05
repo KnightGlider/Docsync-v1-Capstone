@@ -7,14 +7,19 @@ sets manual_override=True. Supersede: two-step confirm dialog.
 
 from __future__ import annotations
 
+import re
+from collections.abc import Callable, Mapping
+from typing import Any
+
 import streamlit as st
 
 from src import config
-from src.domain.enums import DocStatus
+from src.domain.enums import ActionPriority, DocStatus
 from src.domain.errors import AppError
 from src.domain.models import DocumentFilters, DocumentPatch
 from src.infrastructure.fmt import fmt_datetime_au
-from src.services import register_service
+from src.services import ai_workflow_service, project_knowledge_service, register_service
+from src.ui import _ai
 from src.ui._components import status_badge
 
 _STATUS_BADGE_KIND = {
@@ -25,6 +30,9 @@ _STATUS_BADGE_KIND = {
     DocStatus.SUPERSEDED: "warning",
     DocStatus.VOID: "critical",
 }
+_PRIORITY_OPTIONS = [p.value for p in ActionPriority]
+_PRIORITY_FILTERS = ["(any)", "Unranked", *_PRIORITY_OPTIONS]
+_DRAWING_REF_RE = re.compile(r"\b[A-Z]{1,4}-\d{2,5}\b")
 
 
 def _require_project() -> str | None:
@@ -61,19 +69,28 @@ def _render_upload(project_id: str) -> None:
 
 
 def _build_filters() -> DocumentFilters:
-    col_status, col_disc, col_search = st.columns([1, 1, 2])
+    col_status, col_disc, col_priority, col_search = st.columns([1, 1, 1, 2])
     status_opts = ["(any)"] + [s.value for s in DocStatus]
     status_pick = col_status.selectbox("Status", status_opts, key="reg_f_status")
     discipline = col_disc.text_input(
         "Discipline", placeholder="e.g. HVAC", key="reg_f_disc"
     )
+    priority_pick = col_priority.selectbox(
+        "AI priority", _PRIORITY_FILTERS, key="reg_f_ai_priority"
+    )
     search = col_search.text_input(
         "Search title / filename", key="reg_f_search"
     )
+    ai_priority = None
+    if priority_pick == "Unranked":
+        ai_priority = "__UNRANKED__"
+    elif priority_pick != "(any)":
+        ai_priority = priority_pick
     return DocumentFilters(
         status=DocStatus(status_pick) if status_pick != "(any)" else None,
         discipline=discipline or None,
         search=search or None,
+        ai_priority=ai_priority,
         limit=200,
     )
 
@@ -97,6 +114,7 @@ def _render_register_table(project_id: str, filters: DocumentFilters) -> None:
             "Level": d.level or "",
             "Disc": d.discipline or "",
             "Status": d.status.value,
+            "AI priority": d.ai_priority or "Unranked",
             "Filename": d.filename,
             "Updated": fmt_datetime_au(d.updated_at),
             "_id": d.document_id,
@@ -126,28 +144,32 @@ def _render_register_table(project_id: str, filters: DocumentFilters) -> None:
 def _render_detail_panel(project_id: str, doc, all_docs) -> None:
     st.divider()
     st.subheader(doc.filename)
+    detail_key = f"det_{doc.document_id}"
     col_a, col_b = st.columns(2)
 
     with col_a:
         st.caption("Metadata")
-        title = st.text_input("Title", value=doc.title or "", key="det_title")
+        title = st.text_input("Title", value=doc.title or "", key=f"{detail_key}_title")
         family_id = st.text_input(
-            "Family ID", value=doc.family_id or "", key="det_family"
+            "Family ID", value=doc.family_id or "", key=f"{detail_key}_family"
         )
         rev = st.text_input(
-            "Revision", value=doc.current_rev or "", key="det_rev", max_chars=6
+            "Revision",
+            value=doc.current_rev or "",
+            key=f"{detail_key}_rev",
+            max_chars=6,
         )
         status_pick = st.selectbox(
             "Status",
             options=[s.value for s in DocStatus],
             index=[s.value for s in DocStatus].index(doc.status.value),
-            key="det_status",
+            key=f"{detail_key}_status",
         )
-        level = st.text_input("Level", value=doc.level or "", key="det_level")
+        level = st.text_input("Level", value=doc.level or "", key=f"{detail_key}_level")
         discipline = st.text_input(
-            "Discipline", value=doc.discipline or "", key="det_disc"
+            "Discipline", value=doc.discipline or "", key=f"{detail_key}_disc"
         )
-        if st.button("💾 Save changes", type="primary", key="det_save"):
+        if st.button("💾 Save changes", type="primary", key=f"{detail_key}_save"):
             patch = DocumentPatch(
                 title=title or None,
                 family_id=family_id or None,
@@ -172,6 +194,7 @@ def _render_detail_panel(project_id: str, doc, all_docs) -> None:
         st.caption("Status & history")
         status_badge(doc.status.value, _STATUS_BADGE_KIND.get(doc.status, "info"))
         st.write(f"**Manual override:** {'Yes' if doc.manual_override else 'No'}")
+        st.write(f"**AI priority:** {doc.ai_priority or 'Unranked'}")
         st.write(f"**Stored path:** `{doc.stored_path}`")
 
         st.markdown("---")
@@ -188,14 +211,18 @@ def _render_detail_panel(project_id: str, doc, all_docs) -> None:
                 "Document being superseded by this one",
                 options=list(target_map.keys()),
                 format_func=lambda k: target_map[k],
-                key="det_supersede_target",
+                key=f"{detail_key}_supersede_target",
             )
             intent_key = f"supersede_intent_{doc.document_id}"
             if st.session_state.get(intent_key):
                 st.warning(
                     f"Confirm: **{target_map[target]}** will be marked Superseded."
                 )
-                if st.button("✅ Confirm supersede", type="primary", key="det_sup_confirm"):
+                if st.button(
+                    "✅ Confirm supersede",
+                    type="primary",
+                    key=f"{detail_key}_sup_confirm",
+                ):
                     try:
                         register_service.mark_supersedes(
                             project_id,
@@ -209,9 +236,298 @@ def _render_detail_panel(project_id: str, doc, all_docs) -> None:
                     except AppError as exc:
                         st.error(f"{exc.code}: {exc.message}")
             else:
-                if st.button("Mark as superseded by this…", key="det_sup_intent"):
+                if st.button(
+                    "Mark as superseded by this…", key=f"{detail_key}_sup_intent"
+                ):
                     st.session_state[intent_key] = True
                     st.rerun()
+
+    _render_document_analysis_panel(project_id, doc)
+
+
+def _render_document_analysis_panel(project_id: str, doc) -> None:
+    st.divider()
+    open_key = f"ai_doc_analyse_open_{doc.document_id}"
+    col_title, col_open = st.columns([3, 1])
+    col_title.subheader("AI document analysis")
+    if col_open.button("Analyse", key=f"{open_key}_btn", use_container_width=True):
+        st.session_state[open_key] = True
+    if not st.session_state.get(open_key):
+        st.caption(
+            "Run local Gemma on this registered document for gaps, priority, "
+            "and HVAC scope extraction. Drafts only — nothing is saved unless "
+            "you click an existing app button."
+        )
+        return
+
+    context = _document_analysis_context(doc)
+    with st.container(border=True):
+        st.caption(
+            "Uses the registered file text plus document metadata. AI results "
+            "are advisory drafts; RFI and Action buttons only pre-fill forms."
+        )
+        if not context.get("document_text"):
+            st.warning(
+                "No extractable text was found for this file. The model will "
+                "only see register metadata.",
+                icon="⚠️",
+            )
+        ready = _ai.render_ai_status(compact=True)
+        gap_tab, priority_tab, scope_tab = st.tabs(
+            ["Gaps + Risks", "Priority", "HVAC Scope"]
+        )
+        with gap_tab:
+            _render_gap_scan_panel(project_id, doc, context, ready)
+        with priority_tab:
+            _render_priority_panel(project_id, doc, context, ready)
+        with scope_tab:
+            _render_hvac_scope_panel(project_id, doc, context, ready)
+
+
+def _document_analysis_context(doc) -> dict[str, Any]:
+    text_key = f"ai_doc_text_{doc.document_id}"
+    if text_key not in st.session_state:
+        st.session_state[text_key] = project_knowledge_service.extract_document_text(
+            doc.stored_path
+        )
+    text = st.session_state.get(text_key) or ""
+    return {
+        "document": {
+            "document_id": doc.document_id,
+            "filename": doc.filename,
+            "title": doc.title,
+            "family_id": doc.family_id,
+            "revision": doc.current_rev,
+            "level": doc.level,
+            "discipline": doc.discipline,
+            "status": doc.status.value,
+            "ai_priority": doc.ai_priority,
+        },
+        "document_text": text,
+        "document_refs": sorted(set(_DRAWING_REF_RE.findall(text))),
+        "text_extractable": bool(text and not text.startswith("[PDF text unavailable")),
+    }
+
+
+def _render_gap_scan_panel(
+    project_id: str,
+    doc,
+    context: Mapping[str, Any],
+    ready: bool,
+) -> None:
+    key = f"ai_doc_gap_{doc.document_id}"
+    _render_json_task_controls(
+        key=key,
+        ready=ready,
+        generate=lambda: ai_workflow_service.document_gap_scan(
+            project_id, context, actor=config.settings.default_actor
+        ),
+        parser=ai_workflow_service.parse_document_gap_scan,
+        button_label="Generate gap/risk scan",
+    )
+    state = st.session_state.get(key) or {}
+    rows = state.get("parsed") or []
+    if not rows:
+        st.caption("No gap/risk JSON draft yet.")
+        return
+    for idx, row in enumerate(rows):
+        _render_gap_or_risk_row(doc, row, idx)
+    st.json(rows, expanded=False)
+
+
+def _render_priority_panel(
+    project_id: str,
+    doc,
+    context: Mapping[str, Any],
+    ready: bool,
+) -> None:
+    key = f"ai_doc_priority_{doc.document_id}"
+    _render_json_task_controls(
+        key=key,
+        ready=ready,
+        generate=lambda: ai_workflow_service.document_priority(
+            project_id, context, actor=config.settings.default_actor
+        ),
+        parser=ai_workflow_service.parse_document_priority,
+        button_label="Generate priority ranking",
+    )
+    state = st.session_state.get(key) or {}
+    parsed = state.get("parsed") or {}
+    if not parsed:
+        st.caption("No priority JSON draft yet.")
+        return
+    priority = parsed.get("priority") or "Medium"
+    st.metric("Draft priority", priority)
+    if parsed.get("reason"):
+        st.write(parsed["reason"])
+    signals = parsed.get("signals") or []
+    if signals:
+        st.markdown("**Signals**")
+        for signal in signals:
+            st.markdown(f"- {signal}")
+    if parsed.get("recommended_action"):
+        st.markdown("**Recommended action**")
+        st.write(parsed["recommended_action"])
+    apply_disabled = doc.ai_priority == priority
+    if st.button(
+        "Apply priority to register",
+        key=f"{key}_apply",
+        disabled=apply_disabled,
+    ):
+        try:
+            register_service.patch_document(
+                project_id,
+                doc.document_id,
+                DocumentPatch(ai_priority=priority),
+                actor=config.settings.default_actor,
+            )
+        except AppError as exc:
+            st.error(f"{exc.code}: {exc.message}")
+            return
+        st.success("Document priority updated.")
+        st.rerun()
+    st.json(parsed, expanded=False)
+
+
+def _render_hvac_scope_panel(
+    project_id: str,
+    doc,
+    context: Mapping[str, Any],
+    ready: bool,
+) -> None:
+    key = f"ai_doc_scope_{doc.document_id}"
+    _render_json_task_controls(
+        key=key,
+        ready=ready,
+        generate=lambda: ai_workflow_service.hvac_scope_extract(
+            project_id, context, actor=config.settings.default_actor
+        ),
+        parser=ai_workflow_service.parse_hvac_scope_extract,
+        button_label="Generate HVAC scope",
+    )
+    state = st.session_state.get(key) or {}
+    parsed = state.get("parsed") or {}
+    if not parsed:
+        st.caption("No HVAC scope JSON draft yet.")
+        return
+    scope_items = parsed.get("scope_items") or []
+    if scope_items:
+        st.dataframe(scope_items, use_container_width=True, hide_index=True)
+    else:
+        st.caption("No scope items extracted.")
+    for label, field in (
+        ("Exclusions", "exclusions"),
+        ("Assumptions", "assumptions"),
+        ("Clarifications needed", "clarifications_needed"),
+    ):
+        values = parsed.get(field) or []
+        if values:
+            st.markdown(f"**{label}**")
+            for value in values:
+                st.markdown(f"- {value}")
+    st.json(parsed, expanded=False)
+
+
+def _render_json_task_controls(
+    *,
+    key: str,
+    ready: bool,
+    generate: Callable[[], ai_workflow_service.AiWorkflowResult],
+    parser: Callable[[str], Any],
+    button_label: str,
+) -> None:
+    has_result = bool(st.session_state.get(key))
+    col_generate, col_clear = st.columns([2, 1])
+    run = col_generate.button(
+        "Regenerate" if has_result else button_label,
+        key=f"{key}_generate",
+        disabled=not ready,
+        use_container_width=True,
+    )
+    clear = col_clear.button(
+        "Clear",
+        key=f"{key}_clear",
+        disabled=not has_result,
+        use_container_width=True,
+    )
+    if clear:
+        st.session_state.pop(key, None)
+        st.rerun()
+    if not run:
+        return
+    try:
+        with st.spinner(f"Asking {config.settings.local_ai_model}..."):
+            result = generate()
+            parsed = parser(result.content)
+    except AppError as exc:
+        st.error(f"{exc.code}: {exc.message}")
+        return
+    except Exception as exc:  # noqa: BLE001
+        st.error(f"Unexpected local AI error: {exc}")
+        return
+    st.session_state[key] = {
+        "raw": result.content,
+        "parsed": parsed,
+        "model": result.model,
+        "audit_id": result.audit_id,
+    }
+    st.toast(
+        "Draft generated. Review before using the handoff buttons. Only an "
+        "`ai_assist` audit row was written."
+    )
+
+
+def _render_gap_or_risk_row(doc, row: Mapping[str, Any], idx: int) -> None:
+    with st.container(border=True):
+        col_body, col_actions = st.columns([3, 1])
+        with col_body:
+            st.markdown(
+                f"**{row.get('type', 'Risk')}: {row.get('title', 'Untitled')}**"
+            )
+            st.caption(
+                f"{row.get('trade', 'Other')} · {row.get('priority', 'Medium')} "
+                f"· Evidence: {row.get('evidence', 'TBD')}"
+            )
+            if row.get("description"):
+                st.write(row["description"])
+        with col_actions:
+            if st.button(
+                "Draft RFI",
+                key=f"ai_doc_gap_{doc.document_id}_{idx}_rfi",
+                use_container_width=True,
+            ):
+                _prefill_rfi_from_gap(doc, row)
+            if st.button(
+                "Create action",
+                key=f"ai_doc_gap_{doc.document_id}_{idx}_action",
+                use_container_width=True,
+            ):
+                _prefill_action_from_gap(doc, row)
+
+
+def _prefill_rfi_from_gap(doc, row: Mapping[str, Any]) -> None:
+    st.session_state["rfi_create_prefill"] = {
+        "title": row.get("suggested_rfi_title") or row.get("title") or "",
+        "query_text": row.get("suggested_rfi_query")
+        or row.get("description")
+        or "",
+        "related_drawing_id": doc.document_id,
+    }
+    st.session_state["nav"] = "RFIs"
+    st.rerun()
+
+
+def _prefill_action_from_gap(doc, row: Mapping[str, Any]) -> None:
+    st.session_state["action_create_prefill"] = {
+        "title": row.get("title") or "",
+        "description": row.get("description") or "",
+        "trade": row.get("trade") or "Other",
+        "priority": row.get("priority") or ActionPriority.MEDIUM.value,
+        "source_document_id": doc.document_id,
+        "notes": f"Drafted from AI document gap scan evidence: {row.get('evidence', 'TBD')}",
+    }
+    st.session_state["nav"] = "Action Register"
+    st.rerun()
 
 
 def render() -> None:

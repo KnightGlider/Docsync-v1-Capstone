@@ -45,6 +45,7 @@ class DocumentPatch(BaseModel):
     status: DocStatus | None = None
     level: str | None = None
     discipline: str | None = None
+    ai_priority: Literal["Low", "Medium", "High", "Critical"] | None = None
     notes: str | None = None
 
 
@@ -69,6 +70,7 @@ class DocumentRead(BaseModel):
     discipline: str | None = None
     status: DocStatus
     current_rev: str | None = None
+    ai_priority: Literal["Low", "Medium", "High", "Critical"] | None = None
     manual_override: bool = False
     created_at: datetime
     updated_at: datetime
@@ -79,6 +81,7 @@ class DocumentFilters(BaseModel):
     status: DocStatus | None = None
     family_id: str | None = None
     search: str | None = None
+    ai_priority: str | None = None
     limit: int = 50
     cursor: str | None = None
 
@@ -348,3 +351,53 @@ class DefectPatch(BaseModel):
     status: Literal["Open", "In Progress", "Closed"] | None = None
     closed_date: date | None = None
     resolution_notes: str | None = None
+
+
+# --- Action register (Stage 1, Gemma feature brief §3 #2) ------------------
+#
+# Bridges document control to scheduling: a Compare result feeds the
+# `tasks_from_change` AI workflow, which proposes draft action items the
+# user can review and batch-save through the existing form. Schema is
+# permissive — `assignee` is free text (no User entity in the MVP) and
+# `due_date` is optional.
+
+
+class ActionCreate(BaseModel):
+    title: str = Field(min_length=1, max_length=200)
+    description: str | None = None
+    trade: str | None = None
+    priority: Literal["Low", "Medium", "High", "Critical"] = "Medium"
+    status: Literal["Open", "In Progress", "Done", "Cancelled"] = "Open"
+    assignee: str | None = None
+    due_date: date | None = None
+    notes: str | None = None
+    source_compare_id: str | None = None
+    source_document_id: str | None = None
+
+
+class ActionPatch(BaseModel):
+    title: str | None = Field(default=None, min_length=1, max_length=200)
+    description: str | None = None
+    trade: str | None = None
+    priority: Literal["Low", "Medium", "High", "Critical"] | None = None
+    status: Literal["Open", "In Progress", "Done", "Cancelled"] | None = None
+    assignee: str | None = None
+    due_date: date | None = None
+    notes: str | None = None
+
+
+class ActionRead(BaseModel):
+    action_id: str
+    project_id: str
+    source_compare_id: str | None = None
+    source_document_id: str | None = None
+    title: str
+    description: str | None = None
+    trade: str | None = None
+    priority: Literal["Low", "Medium", "High", "Critical"]
+    status: Literal["Open", "In Progress", "Done", "Cancelled"]
+    assignee: str | None = None
+    due_date: date | None = None
+    notes: str | None = None
+    created_at: datetime
+    updated_at: datetime

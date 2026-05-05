@@ -140,6 +140,19 @@ def test_duplicate_name_rollback_leaves_zero_audit_events(tmp_env, project_base_
     assert len(events) == 1
 
 
+def test_create_project_unexpected_failure_preserves_original_exception(
+    tmp_env, project_base_path, monkeypatch
+):
+    def fail_lookup(_conn, _name):
+        raise RuntimeError("db lookup failed")
+
+    monkeypatch.setattr(project_service, "projects_get_by_name", fail_lookup)
+    req = ProjectCreate(name="Logging Failure", base_path=str(project_base_path))
+
+    with pytest.raises(RuntimeError, match="db lookup failed"):
+        project_service.create_project(req)
+
+
 # ---------- raw DB smoke: FK enforcement on ----------------------------------
 
 

@@ -3,6 +3,24 @@
 Living state for anyone (Claude or human) picking up this project. Keep short.
 Authoritative specs live in `_specs/` (gitignored — read-only inputs).
 
+## Collaboration workspace rule
+
+Codex and Claude are collaborating in **one shared workspace**:
+
+`C:\Users\jhuyn\Documents\Claude\Capstone - ChatGPT`
+
+Do all future work in that root folder. Do not create or continue work inside
+`.claude/worktrees/...` or any other nested checkout unless the user explicitly
+asks for a separate experimental branch/worktree. If a tool starts Claude in a
+temporary worktree, stop and switch back to the root path above before editing.
+
+Before making changes, read `CLAUDE_HANDOVER.md`, this file, and `AGENTS.md`,
+then run
+`git status --short` from the root path so you can see both Codex and Claude
+changes already in progress. Never overwrite another assistant's edits; work
+with the current root files and update this build log when the project state
+changes.
+
 ## Playbook rules (condensed)
 
 1. One module per session per Playbook §4 build order.
@@ -20,17 +38,33 @@ Authoritative specs live in `_specs/` (gitignored — read-only inputs).
 
 | # | Module                   | Status  | Tests    | Coverage         |
 |---|--------------------------|---------|----------|------------------|
-| 1 | `project_service` + Home | ✅ done | 9 green  | 94 % service     |
-| 2 | `register_service` + Register page | ✅ done | 32 green | 96 % service, 91 % parsing |
+| 1 | `project_service` + Home | ✅ done | 10 green | 94 % service     |
+| 2 | `register_service` + Register page | ✅ done | 35 green | 96 % service, 91 % parsing |
 | 3 | `compare_service` + Compare page | ✅ done | 17 green | 94 % service     |
-| 4 | `tag_service` + Tag Reconciliation page | ✅ done | 39 green (20 svc + 19 matching) | 100 % service, 95 % matching, 93 % tag_io |
-| 5 | `commissioning_service` + Commissioning page | ✅ done | 21 green | 94 % service, 93 % checklist |
-| 6 | `procurement_service`    | ⏳ next | —        | —                |
-| 7 | `audit_service` (list + rollback) | partial | via service tests | 93 % |
-| 8 | P1 — equipment / rfis / defects   | ⏳ | — | — |
+| 4 | `tag_service` + Tag Reconciliation page | ✅ done | 41 green (22 svc + 19 matching) | 100 % service, 95 % matching, 93 % tag_io |
+| 5 | `commissioning_service` + Commissioning page | ✅ done | 22 green | 94 % service, 93 % checklist |
+| 6 | `procurement_service` + Procurement Planner page | ✅ done | 39 green (17 svc + 22 cal) | 96 % service, 95 % calendar |
+| 7 | `audit_service` (list + rollback) + Audit Log page | ✅ done | 13 green | 97 % service |
+| 8a | `equipment_service` + Equipment Schedule page | ✅ done | 17 green | 100 % service, 92 % csv |
+| 8b | `rfi_service` + RFIs page (P1) | ✅ done | 9 green | 95 % service |
+| 8c | `defect_service` + Defects page (P1) | ✅ done | 11 green | 99 % service |
+| 9 | `demo_service` + Home seed button | ✅ done | 12 green | 99 % service |
+| 10 | Local AI workflows + Project Knowledge Chat | ✅ done | 41 green (28 svc + 13 UI) | service + smoke tested |
+| 11 | `action_service` + Action Register page (Stage 1 of Gemma feature brief) | ✅ done | 29 green (21 svc + 8 ai_workflow JSON-task) | 100 % service |
+| 12 | Document AI extraction backbone (Stage 2) | ✅ done | 19 green (16 ai_workflow + 2 register svc + 1 UI) | parser + smoke tested |
+| 13 | Stage 3 Gemma workflows | ✅ done | 11 green (9 ai_workflow + 2 UI; Compare smoke extended) | parser + smoke tested |
 
-Overall suite: 118 passed, 68 % total (UI modules untested — deliberate; smoke
-test via `streamlit run app.py`).
+Overall suite: 325 passed (UI mostly manual; Home, Local AI Assistant
+cockpit, Audit, Compare, Tag, Procurement, RFI, Defects, and Commissioning
+AI panel `streamlit.testing` smoke tests cover unavailable-Ollama paths;
+Project Knowledge Chat has service + UI smoke coverage; Register now has
+Stage 2 document-analysis smoke coverage plus detail-key regression coverage;
+Tender and Equipment Stage 3 panels have unavailable-Ollama smoke coverage;
+Home has `AI assists` KPI count + delta smoke tests). All core + P1 HVAC modules
+plus Stages 1-3 of the AI feature brief are shipped; app import smoke
+passes; AT-1..AT-10 plus FR-13/FR-14 service coverage are in place. The
+opt-in demo seed now covers the full walkthrough dataset including a
+3-row Action Register seed.
 
 ## Decision log
 
@@ -92,22 +126,284 @@ test via `streamlit run app.py`).
   (`.docx`, etc.), missing files, and unreadable PDFs go into
   `MergeResult.skipped` with a reason; the function never raises. If zero
   PDFs merge, `output_path=None` and the manifest records the skip list.
+- **`lead_days` is calendar, `buffer_days` is business.** FR-8.2 wording is
+  ambiguous ("business days; weekends excluded" can read multiple ways), but
+  the acceptance example (`need_date=2026-05-12, lead=28, buffer=7 → 2026-04-03`)
+  only resolves under this interpretation. Lead time is what suppliers quote
+  (calendar); buffer is internal contingency in working days. See
+  `src/infrastructure/business_calendar.py`.
+- **MVP business calendar = M–F only, no NSW holidays.** The FR-8.2 example
+  lands on Good Friday — including holidays would break that test. HVAC
+  Domain Enhancements §11 explicitly defers the NSW holiday table to P2.
+  The procurement page footer says so to set reviewer expectations.
+- **`procurement_service.plan()` is pure compute + audit.** It does NOT
+  insert into `procurement_items` or `cashflow_events` tables, despite the
+  schema declaring them. The full input/output is preserved in the audit
+  row's payload. Re-running `plan()` would otherwise create duplicate rows
+  with no upsert key the spec defines. P2 CRUD endpoints can populate those
+  tables via dedicated add/edit/remove paths. Flag for reviewer.
+- **Snapshot labels are uniqueness-enforced.** `_snapshot_label()` uses
+  second-precision `%Y%m%dT%H%M%SZ`; back-to-back rollbacks (or rollback
+  immediately after re-approve) can collide. `_unique_snapshot_dir` appends
+  `_N` when the base label already exists, so we never write into / damage
+  an existing snapshot. Lives in `src/services/audit_service.py`.
+- **Pack rollback removes live files but keeps the pack folder.** The pack
+  ID stays valid as a record of what was generated; the live files (manifest,
+  category subfolders, merged.pdf) are copied into `snapshots/<iso>/` then
+  deleted. Means a re-rollback can restore them. Differs from tag rollback
+  which is a file-by-file overlay.
+- **`equipment_import` event added to `EventType`.** FR-9.1's literal list
+  predates the P1 HVAC track; Playbook rule 7 still requires a state-changing
+  action to emit an audit row, so this extension is consistent with how
+  `compare_run` was added in Module 3. Flag for reviewer.
+- **`import_schedule` upserts on `(project_id, tag)`.** The schema has no
+  unique constraint there (only an index), so the service enforces the
+  identity. Re-importing the same CSV updates rows in place rather than
+  duplicating; the return value is the count of rows touched (insert + update).
+- **CSV header matching is case-insensitive + whitespace-tolerant** in
+  `equipment_io.py` (also normalises spaces to underscores so `"Capacity KW"`
+  matches `capacity_kw`). Unknown columns are surfaced via `info["unknown_columns"]`
+  but ignored — keeps imports tolerant of supplier-shaped spreadsheets.
+- **FR-12.2 still deferred; FR-12.3 partly wired.** Equipment tags as a
+  tag-reconciliation source still needs a tag-page hook. Equipment page now
+  shows linked RFIs and defects for the selected tag; commissioning-pack links
+  remain deferred because packs are keyed by area/system, not tag.
+- **`rfi_create`, `rfi_patch`, `defect_create`, `defect_patch` event types
+  added.** FR-9.1 predates P1 HVAC records, but Playbook rule 7 applies to
+  these state-changing branches too. Matches the earlier `equipment_import`
+  extension.
+- **RFI response attachment binding is deferred.** FR-13.3 mentions a response
+  PDF, but API §6 (`RfiPatch`) and the `rfis` table do not expose a response
+  attachment/path field. Service signatures stay exact; close captures
+  `closed_date` + `closed_by` and writes audit. Needs supervisor decision
+  before adding schema/API surface.
+- **Defect photo paths point at managed copies.** `DefectCreate.photo_path` is
+  treated as a source path; the service copies it to
+  `data/projects/{project_id}/defect_photos/{defect_id}_{filename}` and stores
+  that managed path on the defect row.
+- **Demo seed idempotency is skip-if-exists per slice.** The seed does not wipe
+  and reseed. Project/register/tag import/tag approve/commissioning/procurement
+  and RFI/defect steps each check their durable marker first, then only write
+  missing data. Equipment is refreshed through its existing tag upsert.
+- **Local AI is an optional Ollama sidecar, not bundled weights.** Gemma 3 is
+  called through `http://localhost:11434` with stdlib HTTP so no new Python
+  dependency or cloud service is introduced. The app stays usable when Ollama is
+  absent; the Local AI Assistant page shows setup commands instead.
+- **Gemma workflow outputs are draft-only and auditable.** `ai_workflow_service`
+  wraps `local_ai_service` with named tasks for project health, compare, tags,
+  procurement, RFIs, defects, commissioning, and audit timeline explanation.
+  Successful generations emit `ai_assist` with task/model/context counts only;
+  full prompts/responses are intentionally not stored in audit payloads.
+- **System prompt rails are test-locked.** The Gemma system prompt forbids
+  fabricated equipment tags / RFI numbers / drawing IDs / dates / dollar
+  values, requires AU locale (dd/mm/yyyy, $ AUD, AU spelling), and bans
+  "I have saved" language. `tests/services/test_ai_workflow_service.py::
+  test_system_prompt_locks_in_draft_only_contract` asserts those rails so a
+  future refactor can't quietly drop them.
+- **Embedded AI panel titles standardised on `AI: <noun>`.** Across Home,
+  Compare, Tags, Procurement, RFIs, Defects, Commissioning, and Audit, every
+  embedded panel now uses the same colon-prefixed pattern and a per-page
+  `helper_text` line restating the draft-only contract before the user
+  presses Generate. Mirrors `src/ui/_ai.py` defaults.
+- **Audit Log adds preset filters.** Quick buttons set the multiselect to
+  `[ai_assist]`, `[tag_approve, pack_generate, compare_export]`, or
+  `[rollback]`, plus a Clear-filters reset. Lets reviewers find AI-assist
+  rows or governance-sensitive events in one click.
+- **Audit detail explains AI context.** Selecting an `ai_assist` row now shows
+  a friendly `Context fed to AI` summary built from `context_keys` and
+  `context_counts` before the raw JSON payload. The audit payload shape itself
+  remains unchanged.
+- **Streamlit UI smoke tests added for AI panels.** `tests/ui/test_home_ai_panel.py`
+  renders Home with a temp project and `LOCAL_AI_ENABLED=false`, asserting the
+  `AI: project health summary` panel and unavailable-Ollama warning render.
+  `tests/ui/test_audit_ai_panel.py` seeds an `ai_assist` row, filters Audit Log
+  to AI assists, and asserts the `AI: audit timeline explainer` panel plus
+  `Context fed to AI` summary render. Both use `tmp_env` and avoid real
+  `data/` or `outputs/`.
+- **Compare AI panel smoke test added.** `tests/ui/test_compare_ai_panel.py`
+  seeds `cmp_last_result` session state for a real temp project and asserts
+  the `AI: change summary` panel plus unavailable-Ollama warning render without
+  requiring PDF uploads or compare exports.
+- **Tag AI panel smoke test added.** `tests/ui/test_tags_ai_panel.py` seeds the
+  same `tag_last_result` dry-run shape the service stores after reconcile and
+  asserts the `AI: mismatch explainer` panel plus unavailable-Ollama warning
+  render without CSV uploads or approve/export writes.
+- **Procurement AI panel smoke test added.** `tests/ui/test_procurement_ai_panel.py`
+  seeds `proc_last_result` with a negative window and asserts the
+  `AI: cashflow mitigation plan` panel plus unavailable-Ollama warning render
+  without running the planner.
+- **RFI AI panel smoke test added.** `tests/ui/test_rfis_ai_panel.py` renders
+  the create-RFI expander for a temp project and asserts the `AI: RFI draft`
+  panel plus unavailable-Ollama warning render without saving an RFI.
+- **Defects AI panel smoke test added.** `tests/ui/test_defects_ai_panel.py`
+  creates one open defect through `defect_service`, renders the Defects page,
+  and asserts the `AI: resolution notes draft` panel plus unavailable-Ollama
+  warning render without closing or patching the defect.
+- **Commissioning AI panel smoke test added.** `tests/ui/test_commissioning_ai_panel.py`
+  points the page at a temp checklist template, seeds `comm_last_result` with
+  missing items, and asserts the `AI: missing-items chase note` panel plus
+  unavailable-Ollama warning render without generating a pack.
+- **AI Assistant cockpit smoke test added.** `tests/ui/test_ai_assistant_panel.py`
+  renders the dedicated Local AI Assistant page with `LOCAL_AI_ENABLED=false`
+  and asserts: page header, embedded `AI: project health summary` panel,
+  cockpit-level Ollama warning, Context cockpit section + Register expander.
+  A second test locks in `show_status=False` on the embedded panel so the
+  "Local AI is disabled" warning + setup expander are never duplicated on
+  this page.
+- **`render_ai_draft(show_status=...)` opt-out added.** Pages that already
+  render a full Ollama status block above the panel (currently only the
+  Local AI Assistant cockpit) pass `show_status=False` so the panel skips
+  its inline `render_ai_status(compact=True)` call. The panel still
+  short-circuits if Local AI is unavailable; only the visible warning +
+  setup expander is suppressed. Other panels keep the default
+  `show_status=True` behaviour.
+- **Home KPI row now has 5 tiles, including `AI assists`.** Lifetime count
+  of `ai_assist` audit rows for the selected project, with a tooltip that
+  reinforces the draft-only contract. Surfaces concrete usage evidence
+  for the capstone evaluation without changing any service contract.
+  Smoke-tested in `tests/ui/test_home_ai_panel.py`
+  (`test_home_ai_assists_kpi_tile_counts_ai_assist_events`).
+- **Home `AI assists` KPI now has a last-30-days delta.** The tile keeps the
+  lifetime count as the main value and shows `+N in last 30 days` via
+  `st.metric(delta=...)`. It reuses `audit_service.list_events(...)` and
+  filters timestamps in the UI layer without changing the service contract.
+  Smoke-tested with two current rows plus one 45-day-old row.
+- **Home KPI layout browser-reviewed and wrapped.** Desktop headless capture
+  showed the KPI group cleanly; tablet/narrow review exposed truncation from
+  the forced-open sidebar and 5-column metric row. `app.py` now uses
+  `initial_sidebar_state="auto"` and Home renders the five KPI tiles over two
+  rows (`3 + 2`) so labels and the AI-assist delta remain readable.
+- **Manual Gemma 3 walkthrough completed with Ollama.** Real `gemma3:4b`
+  runs covered the eight named workflow tasks. Findings: the model could add
+  report wrappers, placeholder dates, raw ISO dates, non-English/chatty
+  preambles, and over-broad rollback-sensitive classifications. Prompt rails
+  now include response contracts, AU date formatting before prompt send,
+  context digests, final output gates, and stricter audit rollback scoping.
+- **Malformed Gemma output guard added.** If project-health or audit-timeline
+  output does not start with the required first section, `ai_workflow_service`
+  returns a deterministic draft built only from supplied context instead of
+  showing malformed model text. The guard is test-locked and remains
+  draft-only; it does not write records or store prompts/responses.
+- **Project Knowledge Chat added.** `src/services/project_knowledge_service.py`
+  collects searchable evidence from project records, register metadata and
+  extractable uploaded file text, compare summaries, tag runs, packs, equipment,
+  RFIs, defects, recent audit events, and an optional capped scan of supported
+  files under the project base folder. `src/ui/project_knowledge.py` exposes a
+  freeform page with search-only mode plus evidence-grounded local AI answers
+  using `[K#]` citations. Successful answers emit lightweight `ai_assist`
+  metadata with `task=project_knowledge_chat`; prompts/responses are not stored.
+- **Gemma 4 default for knowledge chat.** `LOCAL_AI_MODEL` now defaults to
+  `gemma4:e4b` in config/docs/UI for freeform project Q&A; `gemma3:4b` remains
+  the lower-spec fallback via env override.
+- **Action Register added (Stage 1 of Gemma feature brief).** New
+  `action_items` table joins document control to scheduling. Schema
+  carries `source_compare_id` / `source_document_id` FKs so each row can
+  be traced back to the change that prompted it. `action_service.create`,
+  `create_many` (batch), `patch`, `list`, `get` mirror the rfi_service
+  pattern and emit `action_create` / `action_patch` audit events. The
+  Compare page hosts an `AI: action register draft` panel that runs the
+  new `tasks_from_change` AI task (strict JSON output, parsed via
+  `parse_tasks_from_change`) and renders an editable `st.data_editor`;
+  the user ticks rows and presses **Save selected to Action Register**
+  to call `create_many`. Draft-only contract preserved — AI never writes
+  to the table directly. Demo seed includes three pre-built actions
+  (Mechanical High, Commissioning Medium, Procurement Critical) so the
+  page renders content on first launch.
+- **Document AI extraction backbone added (Stage 2).** New strict-JSON
+  tasks `document_gap_scan`, `document_priority`, and `hvac_scope_extract`
+  sit in `ai_workflow_service` with tolerant parsers. The Register page can
+  analyse a selected document using the same text extraction path as Project
+  Knowledge Chat, show JSON outputs, pre-fill RFI/Action forms from gap rows,
+  and apply a reviewed AI priority through `document_patch`. AI still only
+  writes lightweight `ai_assist` rows; it never auto-saves RFIs or actions.
+- **Manual Gemma 4 walkthrough completed for Stage 2.** Real `gemma4:e4b`
+  runs on a temp HVAC scope document produced parseable JSON for gap/risk,
+  priority, and HVAC scope. Findings were folded into prompt rails/parser
+  normalisation: gap scan must choose exactly `Gap` or `Risk`, dimension/
+  coordination gaps default below Critical unless blocking impact is explicit,
+  Register context now includes extracted `document_refs`, and HVAC scope
+  evidence must be source text rather than generic labels.
+- **Bugfix pass from review screenshot.** Register detail widgets are now keyed
+  by `document_id` so selected-document state cannot leak across rows. Register
+  and Action patch paths use Pydantic `model_fields_set` so explicit `None`
+  clears nullable fields, while omitted fields remain unchanged. Project-create
+  unexpected-failure logging now uses `project_name` in `extra` to avoid masking
+  the original exception with a reserved `LogRecord.name` collision.
+- **Stage 3 Gemma workflows added.** `ai_workflow_service` now has strict-JSON
+  tasks and tolerant parsers for `schedule_impact_predictor`,
+  `tender_quote_compliance`, and `equipment_schedule_normalisation`. Compare
+  renders `AI: schedule impact predictor`; Equipment Schedule renders
+  `AI: equipment schedule normalisation`; new `src/ui/tender.py` adds the
+  Tender Quote Review page with `AI: tender quote compliance`. All outputs are
+  advisory and draft-only; no tender, programme, or equipment rows are saved by
+  AI.
+- **Equipment empty-grid dtype fix.** The Equipment Schedule page now gives the
+  empty editable grid stable text/number dtypes so Streamlit does not infer
+  `tag` as float when a project has zero equipment rows.
 
-## Open questions (to raise with supervisor)
+## Known Unresolved Spec Questions
 
 - PDF text extraction for compare (FR-3): pypdf is in allow-list but OCR is
   not. `TextDiffStatus.SKIPPED` reason vocab needs confirmation.
 - Equipment tag CSV schema (P1): spec shows columns but not header-casing
   rules — will default to snake_case + case-insensitive match on import.
-- Business calendar for NSW (FR-6 procurement): stdlib only. Plan is a
-  hardcoded NSW public-holiday table seeded for 2025-2027; needs sign-off.
+- ~~Business calendar for NSW (FR-6 procurement)~~: resolved — MVP is M–F
+  only, holiday table deferred to P2 per HVAC Domain Enhancements §11.
+- Procurement persistence: `plan()` is pure-compute for MVP; should the
+  schema's `procurement_items` / `cashflow_events` tables be populated via
+  separate CRUD endpoints, or should `plan()` upsert? Spec is silent.
+- RFI response PDFs: should the schema/API add `response_document_id` or
+  `response_path`, or should users upload the response to the Document Register
+  and cross-reference it manually?
 
-## Next up
+## Current State Snapshot
 
-Module 6 — `procurement_service` (FR-8). Item-level procurement plan:
-back-calculate `order_by_date` from `need_date`, `lead_days`, and `buffer_days`
-using a NSW business calendar; produce deposit/delivery cashflow events;
-detect negative cumulative-balance windows and emit a per-item `risk_flag` +
-`mitigation_prompt`. Outputs a JSON plan + chart-ready cashflow series. AT-7
-covers the deposit-precedes-inflow risk path. Procurement Planner UI page
-wires on the same session.
+Stages 1-3 of the Gemma feature brief are shipped: Action Register /
+`tasks_from_change`, the Register document-analysis backbone (Gap & Risk
+Scanner, Document Priority Ranking, HVAC Scope Extraction), plus Stage 3
+Schedule Impact Predictor, Tender Quote Compliance Checker, and Equipment
+Schedule Normalisation. Suite is now 325 passed after the audit pass.
+
+**Audit & remediation pass (2026-05-05).** A full-app audit was run; see
+`AUDIT_AND_REMEDIATION.md` for the full finding list. 10 fixes landed in
+this pass:
+
+- **F1** `tag_service.import_tag_sources` now emits a `tag_import` audit
+  event in the same transaction as the `tag_runs` insert. New
+  `EventType.TAG_IMPORT` value. Closes a Playbook-rule-7 / FR-9.1 gap.
+  Locked in by `test_import_writes_tag_import_audit_event`.
+- **F2** `tag_service.approve` snapshot folder now goes through
+  `audit_service._unique_snapshot_dir` so back-to-back approvals in the
+  same UTC second produce two distinct folders instead of overwriting
+  each other. Locked in by
+  `test_approve_back_to_back_in_same_second_keeps_both_snapshots`.
+- **F3** `commissioning_service.build_pack` now captures the new
+  `audit_id` directly from `audit_service.record(...)` instead of
+  re-querying the audit table after commit; the `_latest_audit_id`
+  helper and its extra DB round-trip are removed.
+- **F4** `commissioning_service.record_refrigerant` now emits the new
+  `EventType.PACK_REFRIGERANT_RECORD` event so the Audit Log
+  `pack_generate` filter no longer surfaces refrigerant-only writes.
+  Locked in by `test_record_refrigerant_emits_dedicated_audit_event`.
+- **F5** `src/ui/_ai.py::setup_commands` no longer hard-codes the
+  developer-specific path; the snippet now instructs users to `cd` to
+  their own project root.
+- **F6** `repositories.action_list` docstring now matches the SQL
+  ordering it actually emits (`created_at DESC, title ASC`).
+- **F7** `_days(n)` shim removed from `ai_workflow_service`; we call
+  `timedelta(days=n)` directly with a top-of-module import.
+- **F8** `_ai.render_ai_draft` accepts an optional
+  `context_builder: Callable[[], Mapping]` thunk so expensive context
+  (the Home / RFIs / Defects `build_project_snapshot` call) is only
+  computed when the user presses Generate, not on every Streamlit
+  rerun. Existing callers with cheap static `context` keep working.
+- Codex's "dirty workspace" complaint was about the uncommitted state
+  of `git status`, not about code quality. The capstone work is now
+  committed in one consolidated commit so future sessions start clean.
+
+Items deliberately deferred (with rationale) are listed in
+`AUDIT_AND_REMEDIATION.md §3` — most importantly the audit-first FS
+ordering refactor for `tag_service.approve`,
+`commissioning_service.build_pack`, and `audit_service.rollback`, plus
+the UTC→Sydney display question, which needs a spec decision before we
+add a `tzdata` dependency.

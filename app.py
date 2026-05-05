@@ -12,7 +12,22 @@ import streamlit as st
 from src.infrastructure.logging_utils import get_logger
 from src.persistence.db import init_db
 from src.persistence.migrations import apply_migrations
-from src.ui import commissioning, compare, home, register, tags
+from src.ui import (
+    actions,
+    ai_assistant,
+    audit,
+    commissioning,
+    compare,
+    defects,
+    equipment,
+    home,
+    procurement,
+    project_knowledge,
+    register,
+    rfis,
+    tags,
+    tender,
+)
 from src.ui._components import render_sidebar
 
 log = get_logger(__name__)
@@ -23,10 +38,15 @@ PAGES = {
     "Revision Compare": compare.render,
     "Tag Reconciliation": tags.render,
     "Commissioning Pack": commissioning.render,
-    # Future modules (one per session, Playbook §4):
-    # "Commissioning Pack": commissioning.render,
-    # "Procurement Planner": procurement.render,
-    # "Audit Log":          audit.render,
+    "Procurement Planner": procurement.render,
+    "Equipment Schedule": equipment.render,
+    "Tender Quote Review": tender.render,
+    "RFIs": rfis.render,
+    "Defects": defects.render,
+    "Action Register": actions.render,
+    "Local AI Assistant": ai_assistant.render,
+    "Project Knowledge Chat": project_knowledge.render,
+    "Audit Log": audit.render,
 }
 
 
@@ -35,7 +55,7 @@ def main() -> None:
         page_title="DocSync Scheduler",
         page_icon="📁",
         layout="wide",
-        initial_sidebar_state="expanded",
+        initial_sidebar_state="auto",
     )
     init_db()
     apply_migrations()

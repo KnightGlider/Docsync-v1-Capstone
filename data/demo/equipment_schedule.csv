@@ -1,0 +1,7 @@
+tag,equipment_type,manufacturer,model,serial_no,location,duty_description,capacity_kw,refrigerant_type,refrigerant_charge_kg
+AHU-L03-01,AHU,Daikin,RZA-200B,SN-001,L3 plant room,Supply air to L3 east,200,R32,12.5
+AHU-L02-01,AHU,Daikin,RZA-160B,SN-002,L2 plant room,Supply air to L2 west,160,R32,9.8
+FCU-L02-12,FCU,Daikin,FXSQ-100MA,SN-014,L2 ceiling - meeting room 12,Cooling/heating - 10 kW,10,R32,1.2
+FCU-L02-13,FCU,Daikin,FXSQ-080MA,SN-015,L2 ceiling - meeting room 13,Cooling/heating - 8 kW,8,R32,1.1
+EF-ROOF-01,EF,Fantech,RVA-500,SN-021,Roof east,General exhaust,5,,
+CHWP-01,Pump,Grundfos,TPE-65-410,SN-031,L3 plant room,Primary chilled water,7.5,,

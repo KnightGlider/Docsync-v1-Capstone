@@ -123,6 +123,11 @@ def import_tag_sources(
 
     run_id = new_id("tag")
     now = _now_iso_utc()
+    source_counts = {
+        "source_a_count": len(tags_by_source["a"]),
+        "source_b_count": len(tags_by_source["b"]),
+        "source_c_count": len(tags_by_source["c"]),
+    }
     with get_conn() as conn:
         _require_project(conn, project_id)
         tag_runs_insert(
@@ -143,6 +148,15 @@ def import_tag_sources(
                 "created_at": now,
             },
         )
+        # FR-9.1 / Playbook rule 7: state-changing branch must audit.
+        audit_service.record(
+            event_type=EventType.TAG_IMPORT.value,
+            project_id=project_id,
+            actor=actor,
+            payload={"run_id": run_id, **source_counts},
+            correlation_id=correlation_id,
+            conn=conn,
+        )
 
     log.info(
         "tag_import",
@@ -154,9 +168,9 @@ def import_tag_sources(
     )
     return TagImportResult(
         run_id=run_id,
-        source_a_count=len(tags_by_source["a"]),
-        source_b_count=len(tags_by_source["b"]),
-        source_c_count=len(tags_by_source["c"]),
+        source_a_count=source_counts["source_a_count"],
+        source_b_count=source_counts["source_b_count"],
+        source_c_count=source_counts["source_c_count"],
     )
 
 
@@ -295,8 +309,9 @@ def approve(
 
         # FR-6.7 snapshot prior outputs BEFORE overwriting.
         if csv_path.exists() or html_path.exists():
-            snap_dir = out_dir / "snapshots" / _snapshot_label()
-            ensure_dir(snap_dir)
+            # Use the audit-service helper so back-to-back approvals in the
+            # same second don't silently overwrite each other's snapshots.
+            snap_dir = audit_service._unique_snapshot_dir(out_dir / "snapshots")
             for src in (csv_path, html_path):
                 if src.exists():
                     shutil.copy2(src, snap_dir / src.name)

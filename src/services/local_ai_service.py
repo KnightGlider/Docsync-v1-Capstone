@@ -1,0 +1,161 @@
+"""Optional local AI integration via Ollama.
+
+Gemma 3 runs outside the app in Ollama. This service keeps DocSync offline-first
+and dependency-light: it talks to the local Ollama HTTP API with the Python
+standard library and raises an AppError if the local sidecar is unavailable.
+"""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass
+from typing import Any
+from urllib.error import HTTPError, URLError
+from urllib.parse import urljoin
+from urllib.request import Request, urlopen
+
+from src import config
+from src.domain.errors import LocalAiUnavailableError, ValidationError
+from src.infrastructure.logging_utils import get_logger
+
+log = get_logger(__name__)
+
+
+@dataclass(frozen=True)
+class LocalAiStatus:
+    enabled: bool
+    available: bool
+    base_url: str
+    model: str
+    installed_models: list[str]
+    message: str
+
+
+@dataclass(frozen=True)
+class LocalAiResponse:
+    model: str
+    content: str
+    raw: dict[str, Any]
+
+
+def _base_url() -> str:
+    return config.settings.local_ai_base_url.rstrip("/") + "/"
+
+
+def _request_json(
+    path: str,
+    payload: dict[str, Any] | None = None,
+    *,
+    timeout: float | None = None,
+) -> dict[str, Any]:
+    timeout_s = timeout or config.settings.local_ai_timeout_seconds
+    url = urljoin(_base_url(), path.lstrip("/"))
+    data = None if payload is None else json.dumps(payload).encode("utf-8")
+    req = Request(
+        url,
+        data=data,
+        headers={"Content-Type": "application/json"},
+        method="GET" if payload is None else "POST",
+    )
+    try:
+        with urlopen(req, timeout=timeout_s) as response:  # noqa: S310
+            raw = response.read().decode("utf-8")
+    except HTTPError as exc:
+        detail = exc.read().decode("utf-8", errors="replace")
+        raise LocalAiUnavailableError(
+            f"Ollama returned HTTP {exc.code}.",
+            {"url": url, "detail": detail},
+        ) from exc
+    except (TimeoutError, URLError, OSError) as exc:
+        raise LocalAiUnavailableError(
+            "Local AI is not reachable. Start Ollama and pull the configured model.",
+            {"url": url, "model": config.settings.local_ai_model},
+        ) from exc
+
+    try:
+        return json.loads(raw) if raw else {}
+    except json.JSONDecodeError as exc:
+        raise LocalAiUnavailableError(
+            "Ollama returned invalid JSON.", {"url": url}
+        ) from exc
+
+
+def check_status() -> LocalAiStatus:
+    """Return Ollama reachability and model availability without raising."""
+    if not config.settings.local_ai_enabled:
+        return LocalAiStatus(
+            enabled=False,
+            available=False,
+            base_url=config.settings.local_ai_base_url,
+            model=config.settings.local_ai_model,
+            installed_models=[],
+            message="Local AI is disabled. Set LOCAL_AI_ENABLED=true to use it.",
+        )
+
+    try:
+        payload = _request_json("/api/tags", timeout=5)
+    except LocalAiUnavailableError as exc:
+        return LocalAiStatus(
+            enabled=True,
+            available=False,
+            base_url=config.settings.local_ai_base_url,
+            model=config.settings.local_ai_model,
+            installed_models=[],
+            message=exc.message,
+        )
+
+    installed = sorted(
+        str(model.get("name"))
+        for model in payload.get("models", [])
+        if model.get("name")
+    )
+    wanted = config.settings.local_ai_model
+    if wanted not in installed:
+        return LocalAiStatus(
+            enabled=True,
+            available=False,
+            base_url=config.settings.local_ai_base_url,
+            model=wanted,
+            installed_models=installed,
+            message=f"Model {wanted!r} is not installed in Ollama.",
+        )
+    return LocalAiStatus(
+        enabled=True,
+        available=True,
+        base_url=config.settings.local_ai_base_url,
+        model=wanted,
+        installed_models=installed,
+        message="Local AI is ready.",
+    )
+
+
+def chat(
+    messages: list[dict[str, str]],
+    *,
+    model: str | None = None,
+    temperature: float = 0.2,
+) -> LocalAiResponse:
+    """Send a non-streaming chat request to Ollama."""
+    if not config.settings.local_ai_enabled:
+        raise LocalAiUnavailableError(
+            "Local AI is disabled. Set LOCAL_AI_ENABLED=true to use it.",
+            {"model": config.settings.local_ai_model},
+        )
+    if not messages:
+        raise ValidationError("At least one message is required.", {"field": "messages"})
+    selected_model = model or config.settings.local_ai_model
+    payload = {
+        "model": selected_model,
+        "messages": messages,
+        "stream": False,
+        "options": {"temperature": temperature},
+    }
+    response = _request_json("/api/chat", payload)
+    message = response.get("message") or {}
+    content = str(message.get("content") or "").strip()
+    if not content:
+        raise LocalAiUnavailableError(
+            "Ollama returned an empty response.", {"model": selected_model}
+        )
+    log.info("local_ai_chat", extra={"model": selected_model})
+    return LocalAiResponse(model=selected_model, content=content, raw=response)

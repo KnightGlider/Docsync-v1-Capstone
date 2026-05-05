@@ -5,20 +5,47 @@ metadata-changes table + text-diff panel → Export HTML + CSV.
 
 Keeps state in `session_state` under `cmp_*` keys. Authoritative data always
 fetched through compare_service (never cached across reruns).
+
+The ``AI: action register draft`` panel (Stage 1 of the Gemma feature
+brief) sits below the change summary. It asks Gemma for a JSON list of
+draft tasks, the user reviews them in a data_editor with checkboxes, and
+the approved subset is saved through ``action_service.create_many`` —
+never auto-saved by the AI.
 """
 
 from __future__ import annotations
 
+from datetime import date
 from pathlib import Path
 
+import pandas as pd
 import streamlit as st
 
 from src import config
 from src.domain.enums import TextDiffStatus
 from src.domain.errors import AppError
-from src.domain.models import CompareRequest
+from src.domain.models import ActionCreate, CompareRequest
 from src.infrastructure.fmt import fmt_datetime_au
-from src.services import compare_service
+from src.services import (
+    action_service,
+    ai_workflow_service,
+    compare_service,
+    local_ai_service,
+)
+from src.ui import _ai
+
+_TASK_TRADE_OPTIONS = (
+    "Mechanical",
+    "Electrical",
+    "Hydraulic",
+    "Fire",
+    "Controls/BMS",
+    "Commissioning",
+    "Procurement",
+    "Other",
+)
+_TASK_PRIORITY_OPTIONS = ("Critical", "High", "Medium", "Low")
+_TASK_STATUS_OPTIONS = ("Open", "In Progress", "Done", "Cancelled")
 
 
 def _require_project() -> str | None:
@@ -105,6 +132,8 @@ def _render_result(project_id: str) -> None:
         unsafe_allow_html=True,
     )
 
+    preview = _read_preview(compare_id)
+
     with st.container(border=True):
         st.markdown("**Metadata changes**")
         changes = summary.get("metadata_changes", [])
@@ -134,7 +163,6 @@ def _render_result(project_id: str) -> None:
                 f"✅ Completed — likely changed sections: {likely if likely is not None else '—'}"
             )
             # Preview is persisted in summary.json, not in CompareResult — re-read.
-            preview = _read_preview(compare_id)
             if preview:
                 st.code(preview, language="diff")
             else:
@@ -143,6 +171,28 @@ def _render_result(project_id: str) -> None:
             st.warning(f"⚠️ Skipped — {reason or 'no reason provided'}")
         else:
             st.error(f"❌ Failed — {reason or 'no reason provided'}")
+
+    _ai.render_ai_draft(
+        project_id=project_id,
+        task=ai_workflow_service.AiWorkflowTask.COMPARE_CHANGE_SUMMARY,
+        context={
+            "compare_id": compare_id,
+            "left": st.session_state.get("cmp_last_left_label", ""),
+            "right": st.session_state.get("cmp_last_right_label", ""),
+            "summary": summary,
+            "text_diff_preview": preview[:4000] if preview else None,
+        },
+        key=f"ai_compare_{compare_id}",
+        title="AI: change summary",
+        output_label="Editable change-summary draft",
+        helper_text=(
+            "Translates the metadata and text-diff into a paste-ready change "
+            "note for the document register reviewer."
+        ),
+    )
+
+    _render_action_register_panel(project_id, compare_id, summary, preview)
+    _render_schedule_impact_panel(project_id, compare_id, summary, preview)
 
     if st.button("Export HTML + CSV", type="primary", key="cmp_export"):
         try:
@@ -157,6 +207,353 @@ def _render_result(project_id: str) -> None:
             return
         st.success(f"Exported to `{Path(exported.report_path).parent.as_posix()}`")
         _offer_downloads(exported.report_path, exported.csv_path)
+
+
+def _render_action_register_panel(
+    project_id: str,
+    compare_id: str,
+    summary: dict,
+    preview: str | None,
+) -> None:
+    """AI: action register draft — batch flow.
+
+    User clicks Generate, Gemma returns JSON, we render an editable
+    table with a "Save?" checkbox per row, then ``Save selected to
+    Action Register`` calls ``action_service.create_many`` with the
+    approved subset. AI never writes the rows itself.
+    """
+    state_key = f"ai_actions_{compare_id}"
+    meta_key = f"{state_key}_meta"
+
+    with st.container(border=True):
+        st.markdown("**AI: action register draft**")
+        st.caption(
+            "Drafts a small batch of action items the team can save into "
+            "the Action Register. You review the table below and approve "
+            "the items you want — the AI never saves them itself."
+        )
+        status = local_ai_service.check_status()
+        if not status.available:
+            st.warning(status.message)
+            with st.expander("Local AI setup commands", expanded=False):
+                _ai.setup_commands()
+            return
+
+        st.caption(f"Local AI ready: `{status.model}`")
+        col_gen, col_clear = st.columns([2, 1])
+        has_draft = bool(st.session_state.get(state_key))
+        run = col_gen.button(
+            "Regenerate draft" if has_draft else "Draft tasks from this change",
+            key=f"{state_key}_generate",
+            use_container_width=True,
+        )
+        if col_clear.button(
+            "Clear",
+            key=f"{state_key}_clear",
+            disabled=not has_draft,
+            use_container_width=True,
+        ):
+            st.session_state.pop(state_key, None)
+            st.session_state.pop(meta_key, None)
+            st.session_state.pop(f"{state_key}_editor", None)
+            st.rerun()
+
+        if run:
+            try:
+                with st.spinner(f"Asking {config.settings.local_ai_model}..."):
+                    result = ai_workflow_service.tasks_from_change(
+                        project_id,
+                        {
+                            "compare_id": compare_id,
+                            "left": st.session_state.get(
+                                "cmp_last_left_label", ""
+                            ),
+                            "right": st.session_state.get(
+                                "cmp_last_right_label", ""
+                            ),
+                            "summary": summary,
+                            "text_diff_preview": (
+                                preview[:4000] if preview else None
+                            ),
+                        },
+                        actor=config.settings.default_actor,
+                    )
+            except AppError as exc:
+                st.error(f"{exc.code}: {exc.message}")
+                return
+            except Exception as exc:  # noqa: BLE001
+                st.error(f"Unexpected local AI error: {exc}")
+                return
+
+            tasks = ai_workflow_service.parse_tasks_from_change(result.content)
+            if not tasks:
+                st.warning(
+                    "Gemma did not return a valid task list. Try Regenerate "
+                    "or paste tasks manually on the Action Register page."
+                )
+                return
+            st.session_state[state_key] = tasks
+            st.session_state[meta_key] = {
+                "model": result.model,
+                "audit_id": result.audit_id,
+            }
+            st.toast(
+                f"{len(tasks)} draft tasks generated. Review, then save the "
+                "ones you want."
+            )
+
+        tasks = st.session_state.get(state_key)
+        if not tasks:
+            st.caption(
+                "Press the button above to ask the local model. The reply "
+                "appears as an editable table — nothing is saved until you "
+                "approve it."
+            )
+            return
+
+        meta = st.session_state.get(meta_key) or {}
+        if meta:
+            st.caption(
+                "Draft-only AI assist recorded (no records or files saved): "
+                f"model `{meta.get('model', '—')}` · audit "
+                f"`{meta.get('audit_id', '—')}`"
+            )
+
+        df = pd.DataFrame(
+            [
+                {
+                    "Save?": True,
+                    "Title": t["title"],
+                    "Description": t.get("description") or "",
+                    "Trade": t.get("trade") or "Other",
+                    "Priority": t.get("priority") or "Medium",
+                    "Due date": (
+                        t["due_date"].isoformat()
+                        if isinstance(t.get("due_date"), date)
+                        else ""
+                    ),
+                    "Assignee": t.get("assignee") or "",
+                }
+                for t in tasks
+            ]
+        )
+        edited = st.data_editor(
+            df,
+            num_rows="fixed",
+            use_container_width=True,
+            hide_index=True,
+            key=f"{state_key}_editor",
+            column_config={
+                "Save?": st.column_config.CheckboxColumn(
+                    help="Untick rows you don't want saved.",
+                    width="small",
+                ),
+                "Title": st.column_config.TextColumn(
+                    required=True, max_chars=200
+                ),
+                "Description": st.column_config.TextColumn(width="large"),
+                "Trade": st.column_config.SelectboxColumn(
+                    options=list(_TASK_TRADE_OPTIONS),
+                    required=True,
+                ),
+                "Priority": st.column_config.SelectboxColumn(
+                    options=list(_TASK_PRIORITY_OPTIONS),
+                    required=True,
+                ),
+                "Due date": st.column_config.TextColumn(
+                    help="Format: YYYY-MM-DD. Leave blank for no due date.",
+                ),
+                "Assignee": st.column_config.TextColumn(),
+            },
+        )
+
+        if st.button(
+            "✅ Save selected to Action Register",
+            key=f"{state_key}_save",
+            type="primary",
+        ):
+            approved_rows: list[ActionCreate] = []
+            for _, row in edited.iterrows():
+                if not bool(row["Save?"]):
+                    continue
+                try:
+                    item = ActionCreate(
+                        title=str(row["Title"]).strip(),
+                        description=(
+                            str(row["Description"]).strip() or None
+                        ),
+                        trade=str(row["Trade"]).strip(),
+                        priority=str(row["Priority"]).strip(),
+                        status="Open",
+                        assignee=(
+                            str(row["Assignee"]).strip() or None
+                        ),
+                        due_date=_parse_iso_date(str(row["Due date"]).strip()),
+                        notes=None,
+                        source_compare_id=compare_id,
+                    )
+                except Exception as exc:  # noqa: BLE001 — pydantic ValidationError or value coercion
+                    st.error(f"Invalid row '{row.get('Title', '')}': {exc}")
+                    return
+                approved_rows.append(item)
+
+            if not approved_rows:
+                st.info("No rows ticked — nothing to save.", icon="ℹ️")
+                return
+
+            try:
+                ids = action_service.create_many(
+                    project_id,
+                    approved_rows,
+                    actor=config.settings.default_actor,
+                )
+            except AppError as exc:
+                st.error(f"{exc.code}: {exc.message}")
+                return
+            except Exception as exc:  # noqa: BLE001
+                st.error(f"Unexpected error: {exc}")
+                return
+
+            st.success(
+                f"✅ Saved {len(ids)} action(s) to the Action Register. "
+                f"Open the **Action Register** page to review."
+            )
+            # Clear so the user can regenerate against the next compare.
+            st.session_state.pop(state_key, None)
+            st.session_state.pop(meta_key, None)
+            st.session_state.pop(f"{state_key}_editor", None)
+
+
+def _render_schedule_impact_panel(
+    project_id: str,
+    compare_id: str,
+    summary: dict,
+    preview: str | None,
+) -> None:
+    """AI: schedule impact predictor — advisory JSON only."""
+    state_key = f"ai_schedule_impact_{compare_id}"
+    meta_key = f"{state_key}_meta"
+
+    with st.container(border=True):
+        st.markdown("**AI: schedule impact predictor**")
+        st.caption(
+            "Classifies likely programme impact from this compare result. "
+            "It is advisory only; no dates, actions, or records are saved by AI."
+        )
+        status = local_ai_service.check_status()
+        if not status.available:
+            st.warning(status.message)
+            with st.expander("Local AI setup commands", expanded=False):
+                _ai.setup_commands()
+            return
+
+        st.caption(f"Local AI ready: `{status.model}`")
+        col_gen, col_clear = st.columns([2, 1])
+        has_draft = bool(st.session_state.get(state_key))
+        run = col_gen.button(
+            "Regenerate impact" if has_draft else "Predict schedule impact",
+            key=f"{state_key}_generate",
+            use_container_width=True,
+        )
+        if col_clear.button(
+            "Clear",
+            key=f"{state_key}_clear",
+            disabled=not has_draft,
+            use_container_width=True,
+        ):
+            st.session_state.pop(state_key, None)
+            st.session_state.pop(meta_key, None)
+            st.rerun()
+
+        if run:
+            try:
+                with st.spinner(f"Asking {config.settings.local_ai_model}..."):
+                    result = ai_workflow_service.schedule_impact_predictor(
+                        project_id,
+                        {
+                            "compare_id": compare_id,
+                            "left": st.session_state.get(
+                                "cmp_last_left_label", ""
+                            ),
+                            "right": st.session_state.get(
+                                "cmp_last_right_label", ""
+                            ),
+                            "summary": summary,
+                            "text_diff_preview": (
+                                preview[:4000] if preview else None
+                            ),
+                        },
+                        actor=config.settings.default_actor,
+                    )
+            except AppError as exc:
+                st.error(f"{exc.code}: {exc.message}")
+                return
+            except Exception as exc:  # noqa: BLE001
+                st.error(f"Unexpected local AI error: {exc}")
+                return
+
+            parsed = ai_workflow_service.parse_schedule_impact_predictor(
+                result.content
+            )
+            if not parsed:
+                st.warning(
+                    "Gemma did not return a valid schedule impact JSON object. "
+                    "Try Regenerate."
+                )
+                return
+            st.session_state[state_key] = parsed
+            st.session_state[meta_key] = {
+                "model": result.model,
+                "audit_id": result.audit_id,
+            }
+            st.toast("Schedule impact draft generated. Review before using it.")
+
+        parsed = st.session_state.get(state_key)
+        if not parsed:
+            st.caption(
+                "Press the button above to classify programme impact from "
+                "the current compare result."
+            )
+            return
+
+        meta = st.session_state.get(meta_key) or {}
+        if meta:
+            st.caption(
+                "Draft-only AI assist recorded (no records or files saved): "
+                f"model `{meta.get('model', '—')}` · audit "
+                f"`{meta.get('audit_id', '—')}`"
+            )
+
+        st.metric("Draft impact", parsed.get("impact", "Requires Review"))
+        if parsed.get("reason"):
+            st.write(parsed["reason"])
+        col_a, col_b = st.columns(2)
+        with col_a:
+            _render_list("Drivers", parsed.get("drivers") or [])
+            _render_list("Affected trades", parsed.get("affected_trades") or [])
+        with col_b:
+            _render_list("Programme risks", parsed.get("programme_risks") or [])
+            _render_list(
+                "Recommended actions", parsed.get("recommended_actions") or []
+            )
+        st.json(parsed, expanded=False)
+
+
+def _render_list(label: str, values: list[str]) -> None:
+    if not values:
+        return
+    st.markdown(f"**{label}**")
+    for value in values:
+        st.markdown(f"- {value}")
+
+
+def _parse_iso_date(raw: str) -> date | None:
+    if not raw:
+        return None
+    try:
+        return date.fromisoformat(raw)
+    except ValueError:
+        return None
 
 
 def _read_preview(compare_id: str) -> str | None:

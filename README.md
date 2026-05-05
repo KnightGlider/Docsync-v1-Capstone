@@ -14,8 +14,13 @@ UTS engineering capstone MVP. Build progresses one module at a time per the
 |--------------------------|--------|
 | Projects + Home          | ✅ shipped |
 | Register                 | ✅ shipped |
-| Compare                  | next   |
-| Tags · Packs · Procurement · Audit | queued |
+| Compare                  | ✅ shipped |
+| Tags · Packs · Procurement · Audit | ✅ shipped |
+| Equipment · RFIs · Defects (P1 HVAC) | ✅ shipped |
+| Local AI workflows + Project Knowledge Chat | ✅ shipped |
+| Action Register (Stage 1, Gemma feature brief) | ✅ shipped |
+| Document AI extraction backbone (Stage 2) | ✅ shipped |
+| Stage 3 Gemma workflows | ✅ shipped |
 
 See [CLAUDE.md](CLAUDE.md) for the live module-status table and decision log.
 
@@ -41,6 +46,99 @@ streamlit run app.py
 Opens at `http://localhost:8501`. The SQLite database auto-creates at
 `data/db/docsync.sqlite` on first launch; migrations run on every boot
 (idempotent).
+
+## Optional local AI with Gemma 3/4
+
+The app can use Gemma locally through Ollama. This is optional: without
+Ollama, the rest of DocSync Scheduler still works. `gemma4:e4b` is recommended
+for Project Knowledge Chat; `gemma3:4b` remains a lower-spec fallback.
+
+Install and pull the model:
+
+```powershell
+winget install Ollama.Ollama
+$ollama = "$env:LOCALAPPDATA\Programs\Ollama\ollama.exe"
+& $ollama pull gemma4:e4b
+# Optional fallback:
+# & $ollama pull gemma3:4b
+& $ollama list
+```
+
+Start the app with local AI enabled:
+
+```powershell
+cd "C:\Users\jhuyn\Documents\Claude\Capstone - ChatGPT"
+$env:LOCAL_AI_ENABLED = "true"
+$env:LOCAL_AI_MODEL = "gemma4:e4b"
+python -m streamlit run app.py
+```
+
+Open **Local AI Assistant** in the sidebar for the project-health cockpit, or
+use the embedded `AI: ...` panels on Home, Register, Compare, Tags,
+Procurement, Equipment, RFIs, Defects, Commissioning, Tender Quote Review, and
+Audit. Use **Project Knowledge Chat** for freeform
+questions over retrieved project evidence. The app calls Ollama at
+`http://localhost:11434`; no project data is sent to cloud AI services. AI
+outputs are advisory drafts only; users still save records through the normal
+app buttons. Successful generations write a lightweight `ai_assist` audit row
+with task/model/context counts, not the full prompt or response. The Home
+dashboard surfaces those rows as an **AI assists** KPI with a last-30-days delta.
+Project-health and audit-timeline drafts also have a format guard: if Gemma
+returns malformed text, the app falls back to a deterministic draft built only
+from the supplied context.
+
+### Embedded AI panels
+
+- Home — **AI: project health summary**: drafts a cross-workflow risk snapshot.
+- Local AI Assistant — **AI: project health summary**: cockpit summary plus
+  structured context sections for register, tags, procurement, RFIs, defects,
+  commissioning, and audit.
+- Document Register — **AI document analysis**: per-document strict-JSON
+  gap/risk scan, priority ranking, and HVAC scope extraction. Gap/risk rows can
+  pre-fill an RFI draft or Action Register create form; priority only saves when
+  the user clicks **Apply priority to register**.
+- Revision Compare — **AI: change summary**: drafts risk bullets, changed-section
+  themes, and next actions after a compare run.
+- Revision Compare — **AI: schedule impact predictor**: classifies likely
+  programme impact from a compare result as Low/Medium/High/Requires Review.
+- Tag Reconciliation — **AI: mismatch explainer**: drafts likely causes,
+  approval cautions, and reviewer notes after a dry-run.
+- Procurement Planner — **AI: cashflow mitigation plan**: drafts mitigation
+  wording when negative cash windows are detected.
+- Equipment Schedule — **AI: equipment schedule normalisation**: drafts supplier
+  column mappings and tag match suggestions before the user manually imports or
+  edits equipment rows.
+- Tender Quote Review — **AI: tender quote compliance**: compares expected scope
+  against pasted supplier quote text and drafts inclusions, exclusions, gaps, and
+  clarification questions.
+- RFIs — **AI: RFI draft**: drafts a query for the create-RFI panel.
+- Defects — **AI: resolution notes draft**: drafts closure/progress notes for a
+  selected open defect.
+- Commissioning Pack — **AI: missing-items chase note**: drafts supplier or
+  subcontractor chasing language after pack generation.
+- Audit Log — **AI: audit timeline explainer**: drafts a reviewer-friendly
+  explanation of the filtered audit timeline.
+
+The Audit Log also has preset buttons for **AI assists only**, **Approvals &
+exports**, **Rollbacks**, and **Clear filters**. Selecting an `ai_assist` row
+shows a friendly "Context fed to AI" summary above the raw JSON payload.
+
+### Project Knowledge Chat
+
+The **Project Knowledge Chat** page is retrieval-first. It searches indexed
+project evidence, shows the evidence snippets, then asks the configured local
+model to answer with `[K#]` citations. Indexed evidence includes:
+
+- project record and base path
+- document register metadata and extractable text from uploaded `.pdf`, `.docx`,
+  `.txt`, `.md`, `.csv`, `.json`, `.html`, `.xml`, and `.log` files
+- revision compare summaries
+- tag reconciliation runs
+- commissioning packs
+- equipment schedule rows
+- RFIs and defects
+- recent audit events
+- optional capped scan of supported files under the project base folder
 
 ## How to demo this module — Projects
 
@@ -77,10 +175,14 @@ Opens at `http://localhost:8501`. The SQLite database auto-creates at
    Toast shows `EC-FAMILY_MISMATCH` (FR-3.5).
 7. Edit a row's title/status via the detail panel. `manual_override` flips to
    `Yes` (FR-2.4).
-8. Filter by Status or Discipline; type in the search box to match title or
-   filename substrings (FR-2.5).
-9. Home → KPI tiles update: Documents and Superseded counts reflect real data.
-10. Every action writes a `document_upload` or `document_patch` row in
+8. Filter by Status, Discipline, or AI priority; type in the search box to match
+   title or filename substrings (FR-2.5).
+9. Select a document and click **Analyse**. The Stage 2 local-AI panel can draft
+   gap/risk JSON, priority JSON, and HVAC scope JSON from the registered file
+   text. Use the handoff buttons to pre-fill RFIs or Action Register rows; AI
+   still does not save anything itself.
+10. Home → KPI tiles update: Documents and Superseded counts reflect real data.
+11. Every action writes a `document_upload` or `document_patch` row in
     `audit_events` with a correlation_id (FR-9.1).
 
 ## Testing
@@ -91,8 +193,19 @@ pytest -q --cov=src          # with coverage
 python -m ruff check src tests app.py
 ```
 
-Service-layer suite: 9 passed. Coverage target ≥80 % per module
-(project_service 94 %, audit_service 93 %).
+Test suite: 322 passed. Coverage target ≥80 % per service module
+(new P1 services, optional local AI workflow wrapper, Home `AI assists`
+KPI tile + last-30-days delta, and Home/Local AI Assistant/Audit/Compare/
+Tag/Procurement/Register/Equipment/Tender/RFI/Defects/Commissioning AI `streamlit.testing` smoke tests
+covered; Gemma prompt rails, AU date formatting, context digests,
+malformed-output fallbacks, and Project Knowledge Chat retrieval/audit/UI
+coverage test-locked; Stage 1 Action Register service + `tasks_from_change`
+strict-JSON AI task covered; Stage 2 document gap/risk, priority, and HVAC
+scope strict-JSON tasks/parsers covered; Stage 3 schedule impact, tender quote
+compliance, and equipment schedule normalisation strict-JSON tasks/parsers
+covered; Gemma 4 walkthrough-driven prompt rails for gap type, priority
+restraint, drawing refs, and evidence quality covered; Register/Action
+clear-field regressions and Register detail widget key scoping covered).
 
 ## Repository layout
 

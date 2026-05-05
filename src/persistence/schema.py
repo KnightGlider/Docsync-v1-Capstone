@@ -54,12 +54,17 @@ documents = Table(
     Column("discipline", Text),
     Column("status", Text, nullable=False),
     Column("current_rev", Text),
+    Column("ai_priority", Text),
     Column("manual_override", Integer, nullable=False, server_default="0"),
     Column("created_at", Text, nullable=False),
     Column("updated_at", Text, nullable=False),
     CheckConstraint(
         "status IN ('Draft','For Review','Issued','For Construction','Superseded','Void')",
         name="ck_documents_status",
+    ),
+    CheckConstraint(
+        "ai_priority IS NULL OR ai_priority IN ('Low','Medium','High','Critical')",
+        name="ck_documents_ai_priority",
     ),
     Index("ix_documents_project", "project_id"),
     Index("ix_documents_family", "family_id"),
@@ -331,4 +336,51 @@ audit_events = Table(
     Column("payload_json", Text),
     Column("correlation_id", Text),
     Index("ix_audit_project_time", "project_id", "occurred_at"),
+)
+
+
+# Action register — bridges document control to scheduling. AI-drafted tasks
+# from compare results land here as drafts; the user must review and save
+# them through the existing UI form (draft-only contract per Gemma feature
+# brief §3 Action Register / Construction Task Generator).
+action_items = Table(
+    "action_items",
+    metadata,
+    Column("action_id", Text, primary_key=True),
+    Column(
+        "project_id",
+        Text,
+        ForeignKey("projects.project_id", ondelete="CASCADE"),
+        nullable=False,
+    ),
+    Column(
+        "source_compare_id",
+        Text,
+        ForeignKey("compare_runs.compare_id"),
+    ),
+    Column(
+        "source_document_id",
+        Text,
+        ForeignKey("documents.document_id"),
+    ),
+    Column("title", Text, nullable=False),
+    Column("description", Text),
+    Column("trade", Text),
+    Column("priority", Text, nullable=False),
+    Column("status", Text, nullable=False),
+    Column("assignee", Text),
+    Column("due_date", Text),
+    Column("notes", Text),
+    Column("created_at", Text, nullable=False),
+    Column("updated_at", Text, nullable=False),
+    CheckConstraint(
+        "priority IN ('Low','Medium','High','Critical')",
+        name="ck_action_items_priority",
+    ),
+    CheckConstraint(
+        "status IN ('Open','In Progress','Done','Cancelled')",
+        name="ck_action_items_status",
+    ),
+    Index("ix_action_items_project_status", "project_id", "status"),
+    Index("ix_action_items_source_compare", "source_compare_id"),
 )

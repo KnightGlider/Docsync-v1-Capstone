@@ -165,7 +165,7 @@ def build_pack(
     items_with_attachments: set[str] = set()
 
     with get_conn() as conn:
-        project = _require_project(conn, project_id)
+        _require_project(conn, project_id)
         # Resolve every attachment up front so we fail fast on bad input
         # before any files are written.
         resolved: list[tuple[PackAttachment, Path]] = [
@@ -250,7 +250,7 @@ def build_pack(
                 conn, pack_id, req.refrigerant_record
             )
 
-        audit_service.record(
+        audit_id = audit_service.record(
             event_type=EventType.PACK_GENERATE.value,
             project_id=project_id,
             actor=actor,
@@ -282,7 +282,7 @@ def build_pack(
         manifest=manifest_path.as_posix(),
         missing_items=missing_items,
         refrigerant_record_id=refrigerant_record_id,
-        audit_id=_latest_audit_id(project, correlation_id),
+        audit_id=audit_id,
     )
 
 
@@ -303,7 +303,7 @@ def record_refrigerant(
             )
         record_id = _insert_refrigerant(conn, pack_id, record)
         audit_service.record(
-            event_type=EventType.PACK_GENERATE.value,
+            event_type=EventType.PACK_REFRIGERANT_RECORD.value,
             project_id=project_id,
             actor=actor,
             payload={
@@ -348,17 +348,3 @@ def _insert_refrigerant(
     return record_id
 
 
-def _latest_audit_id(project_row: dict[str, Any], correlation_id: str) -> str:
-    """Look up the most recent audit row matching this correlation_id.
-
-    The CommissioningPackResult.audit_id field is a contract requirement
-    (API §6); we resolve it after the fact rather than reach into
-    audit_service internals.
-    """
-    events = audit_service.list_events(
-        project_id=project_row["project_id"], limit=10
-    )
-    for ev in events:
-        if ev.correlation_id == correlation_id:
-            return ev.audit_id
-    return ""

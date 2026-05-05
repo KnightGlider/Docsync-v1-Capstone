@@ -31,6 +31,10 @@ class Settings:
     default_actor: str
     log_level: str
     business_calendar_country: str
+    local_ai_enabled: bool = False
+    local_ai_base_url: str = "http://localhost:11434"
+    local_ai_model: str = "gemma4:e4b"
+    local_ai_timeout_seconds: float = 60.0
 
 
 def load_settings() -> Settings:
@@ -43,6 +47,14 @@ def load_settings() -> Settings:
         default_actor=os.getenv("DEFAULT_ACTOR", "local_user"),
         log_level=os.getenv("LOG_LEVEL", "INFO"),
         business_calendar_country=os.getenv("BUSINESS_CALENDAR_COUNTRY", "AU"),
+        local_ai_enabled=_env_bool("LOCAL_AI_ENABLED", False),
+        local_ai_base_url=os.getenv(
+            "LOCAL_AI_BASE_URL", "http://localhost:11434"
+        ),
+        local_ai_model=os.getenv("LOCAL_AI_MODEL", "gemma4:e4b"),
+        local_ai_timeout_seconds=float(
+            os.getenv("LOCAL_AI_TIMEOUT_SECONDS", "60")
+        ),
     )
 
 

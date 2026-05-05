@@ -92,7 +92,7 @@ def create_project(req: ProjectCreate, actor: str = "local_user") -> ProjectRead
     except Exception:
         log.exception(
             "create_project failed",
-            extra={"correlation_id": correlation_id, "name": name},
+            extra={"correlation_id": correlation_id, "project_name": name},
         )
         raise
     log.info(

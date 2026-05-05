@@ -70,6 +70,7 @@ def _to_read(row: dict[str, Any]) -> DocumentRead:
         discipline=row.get("discipline"),
         status=DocStatus(row["status"]),
         current_rev=row.get("current_rev"),
+        ai_priority=row.get("ai_priority"),
         manual_override=bool(row.get("manual_override") or 0),
         created_at=_parse_iso(row["created_at"]),
         updated_at=_parse_iso(row["updated_at"]),
@@ -135,6 +136,7 @@ def upload_documents(
                 if override and override.status
                 else DocStatus.DRAFT.value
             )
+            ai_priority = override.ai_priority if override else None
             manual_override = 1 if override and any(
                 [
                     override.title,
@@ -143,6 +145,7 @@ def upload_documents(
                     override.discipline,
                     override.revision,
                     override.status,
+                    override.ai_priority,
                 ]
             ) else 0
 
@@ -163,6 +166,7 @@ def upload_documents(
                 "discipline": discipline,
                 "status": status_val,
                 "current_rev": revision,
+                "ai_priority": ai_priority,
                 "manual_override": manual_override,
                 "created_at": now,
                 "updated_at": now,
@@ -220,6 +224,7 @@ def list_documents(
             status=f.status.value if f.status else None,
             family_id=f.family_id,
             search=f.search,
+            ai_priority=f.ai_priority,
             limit=f.limit,
         )
     return [_to_read(r) for r in rows]
@@ -235,25 +240,29 @@ def patch_document(
     correlation_id = new_correlation_id()
     now = _now_iso_utc()
     fields: dict[str, Any] = {}
-    if patch.title is not None:
+    supplied = patch.model_fields_set
+    if "title" in supplied:
         fields["title"] = patch.title
-    if patch.family_id is not None:
+    if "family_id" in supplied:
         fields["family_id"] = patch.family_id
-    if patch.revision is not None:
+    if "revision" in supplied:
         fields["current_rev"] = patch.revision
-    if patch.status is not None:
+    if "status" in supplied and patch.status is not None:
         fields["status"] = patch.status.value
-    if patch.level is not None:
+    if "level" in supplied:
         fields["level"] = patch.level
-    if patch.discipline is not None:
+    if "discipline" in supplied:
         fields["discipline"] = patch.discipline
+    if "ai_priority" in supplied:
+        fields["ai_priority"] = patch.ai_priority
 
     if not fields:
         raise ValidationError(
             "Patch must set at least one field.", {"field": "patch"}
         )
 
-    fields["manual_override"] = 1
+    if any(k != "ai_priority" for k in fields):
+        fields["manual_override"] = 1
     fields["updated_at"] = now
 
     with get_conn() as conn:

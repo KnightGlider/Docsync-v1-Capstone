@@ -1,12 +1,14 @@
 """Tag Reconciliation page. UI/UX §5.4.
 
-Three-step flow:
+Four-step flow:
   1. Import — upload three CSVs (drawing/schedule/schematic) + threshold.
   2. Review suggestions (DRY-RUN, no files yet) — approve checkboxes.
   3. Approve & export — writes reconciled CSV + HTML; snapshots prior outputs.
+  4. Rollback (FR-9.3) — restore the most recent snapshot if one exists.
 
 State lives under `st.session_state['tag_*']` keys; the DB is authoritative.
-The page never calls anything but `tag_service` for business actions.
+The page never calls anything but `tag_service` and `audit_service.rollback`
+for business actions.
 """
 
 from __future__ import annotations
@@ -18,10 +20,13 @@ import streamlit as st
 from src import config
 from src.domain.errors import AppError
 from src.domain.models import (
+    RollbackRequest,
     TagApproveRequest,
     TagReconcileRequest,
 )
-from src.services import tag_service
+from src.infrastructure.file_store import output_dir
+from src.services import ai_workflow_service, audit_service, tag_service
+from src.ui import _ai
 
 
 def _require_project() -> str | None:
@@ -107,7 +112,7 @@ def _step_one_import(project_id: str) -> None:
         )
 
 
-def _step_two_review() -> None:
+def _step_two_review(project_id: str) -> None:
     raw = st.session_state.get("tag_last_result")
     if not raw:
         return
@@ -167,6 +172,24 @@ def _step_two_review() -> None:
     )
     for row in edited:
         approved_state[row["_id"]] = bool(row["Approve"])
+
+    _ai.render_ai_draft(
+        project_id=project_id,
+        task=ai_workflow_service.AiWorkflowTask.TAG_RECONCILIATION_EXPLAINER,
+        context={
+            "run_id": raw["run_id"],
+            "summary": summary,
+            "suggestions": suggestions[:30],
+            "approved_mapping_count": sum(1 for on in approved_state.values() if on),
+        },
+        key=f"ai_tags_{raw['run_id']}",
+        title="AI: mismatch explainer",
+        output_label="Editable reviewer notes draft",
+        helper_text=(
+            "Explains the suggested mappings so a reviewer can spot risky "
+            "approvals before pressing Approve & export."
+        ),
+    )
 
 
 def _step_three_approve(project_id: str) -> None:
@@ -229,6 +252,66 @@ def _offer_downloads(csv_path: str, report_path: str) -> None:
     )
 
 
+def _step_four_rollback(project_id: str) -> None:
+    """FR-9.3 — show rollback control if a snapshot exists for the current run."""
+    raw = st.session_state.get("tag_last_result")
+    if not raw or not raw.get("run_id"):
+        return
+    run_id = raw["run_id"]
+    snap_root = output_dir("tags", run_id) / "snapshots"
+    has_snapshot = snap_root.exists() and any(
+        p.is_dir() for p in snap_root.iterdir()
+    )
+    if not has_snapshot:
+        return
+
+    st.markdown("### Step 4 — Rollback")
+    st.caption(
+        "Restores the most recent snapshot under "
+        f"`outputs/tags/{run_id}/snapshots/`. "
+        "Current state is preserved as a new snapshot first (FR-9.4)."
+    )
+    confirm_key = "tag_rollback_confirm"
+    if st.session_state.get(confirm_key):
+        col_a, col_b = st.columns([3, 2])
+        col_a.warning(
+            "This will overwrite the live reconciled CSV / HTML report "
+            "with the snapshotted versions."
+        )
+        if col_b.button(
+            "✅ Confirm rollback",
+            type="primary",
+            key="tag_rollback_do",
+        ):
+            try:
+                res = audit_service.rollback(
+                    project_id,
+                    RollbackRequest(
+                        workflow_type="tag_reconciliation",
+                        target_run_id=run_id,
+                    ),
+                    actor=config.settings.default_actor,
+                )
+            except AppError as exc:
+                st.error(f"{exc.code}: {exc.message}")
+                st.session_state[confirm_key] = False
+                return
+            except Exception as exc:  # noqa: BLE001
+                st.error(f"Unexpected error: {exc}")
+                st.session_state[confirm_key] = False
+                return
+            st.success(
+                f"✅ Rolled back. Restored from "
+                f"`{Path(res.restored_snapshot).name}`. "
+                f"Audit id `{res.audit_id}`."
+            )
+            st.session_state[confirm_key] = False
+        return
+    if st.button("↩ Roll back to last snapshot", key="tag_rollback_intent"):
+        st.session_state[confirm_key] = True
+        st.rerun()
+
+
 def render() -> None:
     st.header("Tag Reconciliation")
     project_id = _require_project()
@@ -236,6 +319,8 @@ def render() -> None:
         return
     _step_one_import(project_id)
     st.divider()
-    _step_two_review()
+    _step_two_review(project_id)
     st.divider()
     _step_three_approve(project_id)
+    st.divider()
+    _step_four_rollback(project_id)

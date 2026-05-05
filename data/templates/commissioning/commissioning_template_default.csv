@@ -1,0 +1,9 @@
+item,required,category,notes
+Pre-start checklist,Y,certificates,
+Installation certificate,Y,certificates,
+TAB report,Y,tab_reports,AIRAH DA27
+ARC refrigerant record,Y,refrigerant,Required when refrigerant charge present
+O&M manual,Y,om_manuals,
+As-built drawings,Y,drawings,Latest issued revision
+Equipment data sheet,N,certificates,Manufacturer-supplied
+Witness inspection sign-off,N,certificates,

@@ -61,3 +61,7 @@ class PdfExtractionFailed(AppError):
 
 class IOErrorApp(AppError):
     code = "EC-IO_ERROR"
+
+
+class LocalAiUnavailableError(AppError):
+    code = "EC-LOCAL_AI_UNAVAILABLE"

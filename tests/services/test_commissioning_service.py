@@ -419,6 +419,38 @@ def test_record_refrigerant_attaches_record_to_existing_pack(
     assert record_id.startswith("rec_")
 
 
+def test_record_refrigerant_emits_dedicated_audit_event(
+    tmp_env, project_id, default_template
+):
+    """Regression: refrigerant attach must NOT reuse ``pack_generate``.
+
+    Before the fix, the audit-log "pack_generate" filter incorrectly
+    surfaced refrigerant-only writes.
+    """
+    req = CommissioningPackRequest(
+        area_or_system="AHU-L03-01",
+        checklist_template=str(default_template),
+        attachments=[],
+    )
+    pack = commissioning_service.build_pack(project_id, req)
+    before = audit_service.list_events(project_id=project_id)
+    commissioning_service.record_refrigerant(
+        project_id,
+        pack.pack_id,
+        RefrigerantRecord(
+            refrigerant_type="R32",
+            charge_kg=2.0,
+            arc_licence_no="ARC0000001",
+            technician_name="Tech",
+            record_date=date(2026, 3, 1),
+        ),
+    )
+    after = audit_service.list_events(project_id=project_id)
+    new_events = after[: len(after) - len(before)]
+    assert any(ev.event_type == "pack_refrigerant_record" for ev in new_events)
+    assert all(ev.event_type != "pack_generate" for ev in new_events)
+
+
 def test_record_refrigerant_unknown_pack_raises(tmp_env, project_id):
     with pytest.raises(NotFoundError):
         commissioning_service.record_refrigerant(

@@ -26,7 +26,8 @@ from src.domain.models import (
     RefrigerantRecord,
 )
 from src.infrastructure.checklist import read_checklist
-from src.services import commissioning_service, register_service
+from src.services import ai_workflow_service, commissioning_service, register_service
+from src.ui import _ai
 
 _TEMPLATE_DIR = Path("data") / "templates" / "commissioning"
 _REFRIG_TYPES = ("R32", "R410A", "R134a", "R290", "R744 (CO₂)", "Other")
@@ -279,6 +280,34 @@ def _step_four_generate(
             st.caption(
                 f"ARC refrigerant record saved (id `{result.refrigerant_record_id}`)."
             )
+        st.session_state["comm_last_result"] = result.model_dump()
+        st.session_state["comm_last_area"] = area
+        st.session_state["comm_last_attachment_count"] = len(payload_attachments)
+
+    last_result = st.session_state.get("comm_last_result")
+    if not last_result:
+        return
+    missing = last_result.get("missing_items") or []
+    if missing:
+        _ai.render_ai_draft(
+            project_id=project_id,
+            task=ai_workflow_service.AiWorkflowTask.COMMISSIONING_MISSING_ITEMS_SUMMARY,
+            context={
+                "area_or_system": st.session_state.get("comm_last_area", area),
+                "pack": last_result,
+                "attachment_count": st.session_state.get(
+                    "comm_last_attachment_count", len(payload_attachments)
+                ),
+            },
+            key=f"ai_commissioning_{last_result.get('pack_id')}",
+            title="AI: missing-items chase note",
+            output_label="Editable supplier-chasing draft",
+            helper_text=(
+                "Drafts a chase note for the missing items so you can email "
+                "the responsible subcontractor or supplier without rewriting "
+                "the list by hand."
+            ),
+        )
 
 
 def render() -> None:

@@ -11,13 +11,17 @@ from typing import Any
 from sqlalchemy import Connection, or_, select
 
 from src.persistence.schema import (
+    action_items,
     audit_events,
     commissioning_packs,
     commissioning_refrigerant_records,
     compare_runs,
+    defects,
     document_versions,
     documents,
+    equipment_schedule,
     projects,
+    rfis,
     tag_mappings,
     tag_runs,
 )
@@ -81,6 +85,7 @@ def documents_list(
     status: str | None = None,
     family_id: str | None = None,
     search: str | None = None,
+    ai_priority: str | None = None,
     limit: int = 50,
 ) -> list[dict[str, Any]]:
     stmt = select(documents).where(documents.c.project_id == project_id)
@@ -90,6 +95,12 @@ def documents_list(
         stmt = stmt.where(documents.c.status == status)
     if family_id is not None:
         stmt = stmt.where(documents.c.family_id == family_id)
+    if ai_priority == "__UNRANKED__":
+        stmt = stmt.where(
+            or_(documents.c.ai_priority.is_(None), documents.c.ai_priority == "")
+        )
+    elif ai_priority is not None:
+        stmt = stmt.where(documents.c.ai_priority == ai_priority)
     if search:
         like = f"%{search}%"
         stmt = stmt.where(
@@ -214,6 +225,18 @@ def tag_runs_get(conn: Connection, tag_run_id: str) -> dict[str, Any] | None:
     return dict(mapping) if mapping else None
 
 
+def tag_runs_for_project(
+    conn: Connection, project_id: str
+) -> list[dict[str, Any]]:
+    stmt = (
+        select(tag_runs)
+        .where(tag_runs.c.project_id == project_id)
+        .order_by(tag_runs.c.created_at.desc())
+    )
+    result = conn.execute(stmt)
+    return [dict(m) for m in result.mappings().all()]
+
+
 def tag_runs_update(
     conn: Connection, tag_run_id: str, fields: dict[str, Any]
 ) -> None:
@@ -289,6 +312,18 @@ def commissioning_packs_get(
     return dict(mapping) if mapping else None
 
 
+def commissioning_packs_for_project(
+    conn: Connection, project_id: str
+) -> list[dict[str, Any]]:
+    stmt = (
+        select(commissioning_packs)
+        .where(commissioning_packs.c.project_id == project_id)
+        .order_by(commissioning_packs.c.generated_at.desc())
+    )
+    result = conn.execute(stmt)
+    return [dict(m) for m in result.mappings().all()]
+
+
 def commissioning_refrigerant_insert(
     conn: Connection, row: dict[str, Any]
 ) -> None:
@@ -317,12 +352,200 @@ def audit_events_list(
     project_id: str | None = None,
     limit: int = 200,
     event_types: list[str] | None = None,
+    *,
+    actor: str | None = None,
+    occurred_after_iso: str | None = None,
+    occurred_before_iso: str | None = None,
 ) -> list[dict[str, Any]]:
+    """Reverse-chronological scan with optional filters (FR-9.5).
+
+    ``occurred_after_iso`` / ``occurred_before_iso`` are compared as strings —
+    safe because ``occurred_at`` is stored ISO-8601 with the ``Z`` suffix and
+    that format sorts lexicographically. ``actor`` is a substring match
+    (case-insensitive on SQLite via LIKE).
+    """
     stmt = select(audit_events)
     if project_id is not None:
         stmt = stmt.where(audit_events.c.project_id == project_id)
     if event_types:
         stmt = stmt.where(audit_events.c.event_type.in_(event_types))
+    if actor:
+        stmt = stmt.where(audit_events.c.actor.like(f"%{actor}%"))
+    if occurred_after_iso:
+        stmt = stmt.where(audit_events.c.occurred_at >= occurred_after_iso)
+    if occurred_before_iso:
+        stmt = stmt.where(audit_events.c.occurred_at <= occurred_before_iso)
     stmt = stmt.order_by(audit_events.c.occurred_at.desc()).limit(limit)
+    result = conn.execute(stmt)
+    return [dict(m) for m in result.mappings().all()]
+
+
+# --- equipment_schedule ----------------------------------------------------
+
+
+def equipment_get_by_tag(
+    conn: Connection, project_id: str, tag: str
+) -> dict[str, Any] | None:
+    stmt = select(equipment_schedule).where(
+        equipment_schedule.c.project_id == project_id,
+        equipment_schedule.c.tag == tag,
+    )
+    result = conn.execute(stmt)
+    mapping = result.mappings().first()
+    return dict(mapping) if mapping else None
+
+
+def equipment_insert(conn: Connection, row: dict[str, Any]) -> None:
+    conn.execute(equipment_schedule.insert().values(**row))
+
+
+def equipment_update_by_id(
+    conn: Connection, equipment_id: str, fields: dict[str, Any]
+) -> None:
+    if not fields:
+        return
+    conn.execute(
+        equipment_schedule.update()
+        .where(equipment_schedule.c.equipment_id == equipment_id)
+        .values(**fields)
+    )
+
+
+def equipment_list(
+    conn: Connection, project_id: str
+) -> list[dict[str, Any]]:
+    stmt = (
+        select(equipment_schedule)
+        .where(equipment_schedule.c.project_id == project_id)
+        .order_by(equipment_schedule.c.tag.asc())
+    )
+    result = conn.execute(stmt)
+    return [dict(m) for m in result.mappings().all()]
+
+
+# --- rfis ------------------------------------------------------------------
+
+
+def rfi_insert(conn: Connection, row: dict[str, Any]) -> None:
+    conn.execute(rfis.insert().values(**row))
+
+
+def rfi_get(conn: Connection, rfi_id: str) -> dict[str, Any] | None:
+    result = conn.execute(select(rfis).where(rfis.c.rfi_id == rfi_id))
+    mapping = result.mappings().first()
+    return dict(mapping) if mapping else None
+
+
+def rfi_update(conn: Connection, rfi_id: str, fields: dict[str, Any]) -> None:
+    if not fields:
+        return
+    conn.execute(rfis.update().where(rfis.c.rfi_id == rfi_id).values(**fields))
+
+
+def rfi_list(conn: Connection, project_id: str) -> list[dict[str, Any]]:
+    stmt = (
+        select(rfis)
+        .where(rfis.c.project_id == project_id)
+        .order_by(rfis.c.raised_date.desc(), rfis.c.title.asc())
+    )
+    result = conn.execute(stmt)
+    return [dict(m) for m in result.mappings().all()]
+
+
+# --- defects ---------------------------------------------------------------
+
+
+def defect_insert(conn: Connection, row: dict[str, Any]) -> None:
+    conn.execute(defects.insert().values(**row))
+
+
+def defect_get(conn: Connection, defect_id: str) -> dict[str, Any] | None:
+    result = conn.execute(
+        select(defects).where(defects.c.defect_id == defect_id)
+    )
+    mapping = result.mappings().first()
+    return dict(mapping) if mapping else None
+
+
+def defect_update(
+    conn: Connection, defect_id: str, fields: dict[str, Any]
+) -> None:
+    if not fields:
+        return
+    conn.execute(
+        defects.update().where(defects.c.defect_id == defect_id).values(**fields)
+    )
+
+
+def defect_list(
+    conn: Connection, project_id: str, status_filter: str | None = None
+) -> list[dict[str, Any]]:
+    stmt = select(defects).where(defects.c.project_id == project_id)
+    if status_filter is not None:
+        stmt = stmt.where(defects.c.status == status_filter)
+    stmt = stmt.order_by(defects.c.raised_date.desc(), defects.c.severity.desc())
+    result = conn.execute(stmt)
+    return [dict(m) for m in result.mappings().all()]
+
+
+# --- action_items ----------------------------------------------------------
+
+
+def action_insert(conn: Connection, row: dict[str, Any]) -> None:
+    conn.execute(action_items.insert().values(**row))
+
+
+def action_get(conn: Connection, action_id: str) -> dict[str, Any] | None:
+    result = conn.execute(
+        select(action_items).where(action_items.c.action_id == action_id)
+    )
+    mapping = result.mappings().first()
+    return dict(mapping) if mapping else None
+
+
+def action_update(
+    conn: Connection, action_id: str, fields: dict[str, Any]
+) -> None:
+    if not fields:
+        return
+    conn.execute(
+        action_items.update()
+        .where(action_items.c.action_id == action_id)
+        .values(**fields)
+    )
+
+
+def action_list(
+    conn: Connection,
+    project_id: str,
+    *,
+    status_filter: str | None = None,
+    trade_filter: str | None = None,
+    priority_filter: str | None = None,
+    assignee_filter: str | None = None,
+    source_compare_id: str | None = None,
+) -> list[dict[str, Any]]:
+    """List actions for a project with optional filters.
+
+    Order: most recently created first, then title ascending. (Status- and
+    priority-aware ordering is left to the UI layer where filters apply.)
+    """
+    stmt = select(action_items).where(action_items.c.project_id == project_id)
+    if status_filter is not None:
+        stmt = stmt.where(action_items.c.status == status_filter)
+    if trade_filter is not None:
+        stmt = stmt.where(action_items.c.trade == trade_filter)
+    if priority_filter is not None:
+        stmt = stmt.where(action_items.c.priority == priority_filter)
+    if assignee_filter is not None:
+        stmt = stmt.where(action_items.c.assignee == assignee_filter)
+    if source_compare_id is not None:
+        stmt = stmt.where(
+            action_items.c.source_compare_id == source_compare_id
+        )
+    stmt = stmt.order_by(
+        action_items.c.created_at.desc(),
+        action_items.c.title.asc(),
+    )
     result = conn.execute(stmt)
     return [dict(m) for m in result.mappings().all()]

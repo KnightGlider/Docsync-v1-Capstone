@@ -1,0 +1,211 @@
+"""Defect / punch-list service — FR-14 (P1 HVAC track).
+
+Surface (API §7):
+    create(project_id, req: DefectCreate, actor) -> str
+    patch(project_id, defect_id, patch: DefectPatch, actor) -> None
+    list(project_id, status_filter=None) -> list[dict]
+
+Photos are copied into `data/projects/{project_id}/defect_photos/` and the
+stored row points at that managed copy, preserving the source image as-is.
+"""
+
+from __future__ import annotations
+
+import shutil
+from pathlib import Path
+from typing import Any
+
+from src.domain.enums import DefectStatus, EventType
+from src.domain.errors import InvalidPathError, NotFoundError, ValidationError
+from src.domain.ids import new_id
+from src.domain.models import DefectCreate, DefectPatch
+from src.infrastructure.file_store import ensure_dir, project_dir
+from src.infrastructure.logging_utils import get_logger, new_correlation_id
+from src.persistence.db import get_conn
+from src.persistence.repositories import (
+    defect_get,
+    defect_insert,
+    defect_list,
+    defect_update,
+    projects_get,
+)
+from src.services import audit_service
+
+log = get_logger(__name__)
+
+
+def _clean_optional(value: str | None) -> str | None:
+    if value is None:
+        return None
+    cleaned = value.strip()
+    return cleaned or None
+
+
+def _require_project(conn, project_id: str) -> None:
+    if projects_get(conn, project_id) is None:
+        raise NotFoundError(
+            f"Project {project_id!r} not found.", {"field": "project_id"}
+        )
+
+
+def _validate_create(req: DefectCreate) -> None:
+    if not req.description or not req.description.strip():
+        raise ValidationError(
+            "description must not be blank.", {"field": "description"}
+        )
+
+
+def _copy_photo(project_id: str, defect_id: str, photo_path: str | None) -> str | None:
+    cleaned = _clean_optional(photo_path)
+    if cleaned is None:
+        return None
+    source = Path(cleaned)
+    if not source.is_file():
+        raise InvalidPathError(
+            f"Photo path {cleaned!r} does not exist.", {"field": "photo_path"}
+        )
+    dest_dir = ensure_dir(project_dir(project_id) / "defect_photos")
+    dest = dest_dir / f"{defect_id}_{source.name}"
+    shutil.copy2(source, dest)
+    return dest.as_posix()
+
+
+def _patch_fields(patch: DefectPatch, existing: dict[str, Any]) -> dict[str, Any]:
+    fields: dict[str, Any] = {}
+    if patch.status is not None:
+        fields["status"] = patch.status
+    if patch.closed_date is not None:
+        fields["closed_date"] = patch.closed_date.isoformat()
+    if patch.resolution_notes is not None:
+        fields["resolution_notes"] = _clean_optional(patch.resolution_notes)
+
+    if not fields:
+        raise ValidationError(
+            "Patch must set at least one field.", {"field": "patch"}
+        )
+
+    target_status = fields.get("status", existing["status"])
+    is_closing = target_status == DefectStatus.CLOSED.value
+    has_closed_date = "closed_date" in fields or existing.get("closed_date")
+    if is_closing and not has_closed_date:
+        raise ValidationError(
+            "Closing a defect requires closed_date.", {"field": "closed_date"}
+        )
+    if not is_closing and "closed_date" in fields:
+        raise ValidationError(
+            "closed_date can only be set when status is Closed.",
+            {"field": "status"},
+        )
+    return fields
+
+
+def _validate_status_filter(status_filter: str | None) -> str | None:
+    cleaned = _clean_optional(status_filter)
+    if cleaned is None:
+        return None
+    allowed = {s.value for s in DefectStatus}
+    if cleaned not in allowed:
+        raise ValidationError(
+            f"Unsupported status_filter {cleaned!r}.",
+            {"field": "status_filter", "allowed": sorted(allowed)},
+        )
+    return cleaned
+
+
+def create(
+    project_id: str,
+    req: DefectCreate,
+    actor: str = "local_user",
+) -> str:
+    """Create one Open defect and return its id."""
+    _validate_create(req)
+    correlation_id = new_correlation_id()
+    defect_id = new_id("defect")
+
+    with get_conn() as conn:
+        _require_project(conn, project_id)
+        stored_photo = _copy_photo(project_id, defect_id, req.photo_path)
+        row = {
+            "defect_id": defect_id,
+            "project_id": project_id,
+            "location": _clean_optional(req.location),
+            "equipment_tag": _clean_optional(req.equipment_tag),
+            "description": req.description.strip(),
+            "severity": req.severity,
+            "raised_date": req.raised_date.isoformat(),
+            "target_close_date": (
+                req.target_close_date.isoformat()
+                if req.target_close_date
+                else None
+            ),
+            "status": DefectStatus.OPEN.value,
+            "photo_path": stored_photo,
+            "closed_date": None,
+            "resolution_notes": None,
+        }
+        defect_insert(conn, row)
+        audit_service.record(
+            event_type=EventType.DEFECT_CREATE.value,
+            project_id=project_id,
+            actor=actor,
+            payload={
+                "defect_id": defect_id,
+                "severity": row["severity"],
+                "status": row["status"],
+                "equipment_tag": row["equipment_tag"],
+                "photo_path": stored_photo,
+            },
+            correlation_id=correlation_id,
+            conn=conn,
+        )
+
+    log.info(
+        "defect_create",
+        extra={"correlation_id": correlation_id, "project_id": project_id},
+    )
+    return defect_id
+
+
+def patch(
+    project_id: str,
+    defect_id: str,
+    patch: DefectPatch,
+    actor: str = "local_user",
+) -> None:
+    """Patch status / closure metadata for a defect."""
+    correlation_id = new_correlation_id()
+    with get_conn() as conn:
+        _require_project(conn, project_id)
+        existing = defect_get(conn, defect_id)
+        if existing is None or existing["project_id"] != project_id:
+            raise NotFoundError(
+                f"Defect {defect_id!r} not found.", {"field": "defect_id"}
+            )
+        fields = _patch_fields(patch, existing)
+        defect_update(conn, defect_id, fields)
+        audit_service.record(
+            event_type=EventType.DEFECT_PATCH.value,
+            project_id=project_id,
+            actor=actor,
+            payload={
+                "defect_id": defect_id,
+                "changes": [*fields.keys()],
+                "previous_status": existing["status"],
+                "new_status": fields.get("status", existing["status"]),
+            },
+            correlation_id=correlation_id,
+            conn=conn,
+        )
+
+    log.info(
+        "defect_patch",
+        extra={"correlation_id": correlation_id, "project_id": project_id},
+    )
+
+
+def list(project_id: str, status_filter: str | None = None) -> list[dict]:
+    """Return defects for a project, optionally filtered by status."""
+    status = _validate_status_filter(status_filter)
+    with get_conn() as conn:
+        _require_project(conn, project_id)
+        return defect_list(conn, project_id, status)

@@ -180,6 +180,28 @@ def test_list_documents_search_matches_filename(project_id):
     assert "Alpha" in hits[0].filename
 
 
+def test_list_documents_ai_priority_filter(project_id):
+    reads = register_service.upload_documents(
+        project_id,
+        [_file("L1-HVAC-Alpha-RevA.pdf"), _file("L2-ELEC-Beta-RevA.pdf")],
+    )
+    register_service.patch_document(
+        project_id,
+        reads[0].document_id,
+        DocumentPatch(ai_priority="High"),
+    )
+
+    high = register_service.list_documents(
+        project_id, DocumentFilters(ai_priority="High")
+    )
+    unranked = register_service.list_documents(
+        project_id, DocumentFilters(ai_priority="__UNRANKED__")
+    )
+
+    assert [d.document_id for d in high] == [reads[0].document_id]
+    assert [d.document_id for d in unranked] == [reads[1].document_id]
+
+
 # ---------- FR-2.4 patch + FR-2.6 status enum ------------------------------
 
 
@@ -201,6 +223,57 @@ def test_patch_document_updates_fields_and_flips_override(project_id):
     assert patched.title == "New Title"
     assert patched.status == DocStatus.ISSUED
     assert patched.level == "L5"
+    assert patched.manual_override is True
+
+
+def test_patch_document_ai_priority_does_not_flip_manual_override(project_id):
+    reads = register_service.upload_documents(
+        project_id, [_file("L1-HVAC-A-RevA.pdf")]
+    )
+    patched = register_service.patch_document(
+        project_id,
+        reads[0].document_id,
+        DocumentPatch(ai_priority="Critical"),
+    )
+
+    assert patched.ai_priority == "Critical"
+    assert patched.manual_override is False
+
+
+def test_patch_document_explicit_none_clears_optional_metadata(project_id):
+    reads = register_service.upload_documents(
+        project_id, [_file("L1-HVAC-A-RevA.pdf")]
+    )
+    doc_id = reads[0].document_id
+    register_service.patch_document(
+        project_id,
+        doc_id,
+        DocumentPatch(
+            title="Manual title",
+            family_id="MANUAL-FAM",
+            revision="RevX",
+            level="L9",
+            discipline="MECH",
+        ),
+    )
+
+    patched = register_service.patch_document(
+        project_id,
+        doc_id,
+        DocumentPatch(
+            title=None,
+            family_id=None,
+            revision=None,
+            level=None,
+            discipline=None,
+        ),
+    )
+
+    assert patched.title is None
+    assert patched.family_id is None
+    assert patched.current_rev is None
+    assert patched.level is None
+    assert patched.discipline is None
     assert patched.manual_override is True
 
 

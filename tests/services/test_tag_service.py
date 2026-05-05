@@ -486,3 +486,79 @@ def test_at4_dry_run_then_approve_end_to_end(tmp_env, project_id):
     assert res.approved
     assert Path(res.outputs["reconciled_csv"]).exists()
     assert Path(res.outputs["report"]).exists()
+
+
+# ---------- regression: audit + snapshot collision -------------------------
+
+
+def test_import_writes_tag_import_audit_event(tmp_env, project_id):
+    """FR-9.1 / Playbook rule 7 — every state-changing branch audits.
+
+    Regression for an earlier bug where ``import_tag_sources`` wrote a
+    ``tag_runs`` row with no audit event.
+    """
+    before = len(audit_service.list_events(project_id=project_id))
+    paths = _three_sources(tmp_env)
+    result = tag_service.import_tag_sources(project_id, paths)
+    events = audit_service.list_events(project_id=project_id)
+    assert len(events) == before + 1
+    ev = events[0]
+    assert ev.event_type == "tag_import"
+    assert ev.payload["run_id"] == result.run_id
+    assert ev.payload["source_a_count"] == result.source_a_count
+    assert ev.payload["source_b_count"] == result.source_b_count
+    assert ev.payload["source_c_count"] == result.source_c_count
+
+
+def test_approve_back_to_back_in_same_second_keeps_both_snapshots(
+    tmp_env, project_id, monkeypatch
+):
+    """Two approvals in the same UTC second must produce two distinct
+    snapshot folders; collision would silently overwrite the prior snapshot.
+    """
+    paths = _three_sources(tmp_env)
+    rec = tag_service.reconcile(
+        project_id,
+        TagReconcileRequest(
+            source_a_path=paths.source_a_path,
+            source_b_path=paths.source_b_path,
+            source_c_path=paths.source_c_path,
+        ),
+    )
+    ids = [s.mapping_id for s in rec.suggestions]
+
+    # First approval seeds the live outputs.
+    tag_service.approve(
+        project_id,
+        rec.run_id,
+        TagApproveRequest(approved_mapping_ids=ids, actor="local_user"),
+    )
+
+    # Force the snapshot label to be identical for the next two approvals.
+    from src.services import audit_service as audsvc
+
+    monkeypatch.setattr(audsvc, "_snapshot_label", lambda: "20260101T000000Z")
+
+    # Two more approvals in the "same second" — both must snapshot.
+    tag_service.approve(
+        project_id,
+        rec.run_id,
+        TagApproveRequest(approved_mapping_ids=ids[:1], actor="local_user"),
+    )
+    tag_service.approve(
+        project_id,
+        rec.run_id,
+        TagApproveRequest(approved_mapping_ids=ids, actor="local_user"),
+    )
+
+    out_dir = Path(tmp_env["outputs_dir"]) / "tags" / rec.run_id
+    snapshots = sorted((out_dir / "snapshots").iterdir())
+    # First (real-clock) + two same-second ones = at least 2 unique folders
+    # under the forced label, plus any earlier snapshot from approval #1.
+    forced_label_dirs = [
+        s for s in snapshots if s.name.startswith("20260101T000000Z")
+    ]
+    assert len(forced_label_dirs) == 2, [s.name for s in snapshots]
+    # And both still contain the snapshotted CSV.
+    for snap in forced_label_dirs:
+        assert (snap / "reconciled_tags.csv").exists()

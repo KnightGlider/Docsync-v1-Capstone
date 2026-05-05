@@ -1,0 +1,453 @@
+"""Equipment Schedule page — UI/UX §5.7.
+
+Layout:
+  1. Toolbar: Import CSV / Add row / Download CSV.
+  2. Editable grid (`st.data_editor`, `num_rows="dynamic"`) over current rows.
+  3. Save button → `equipment_service.import_schedule(...)` upserts on tag.
+
+Linked-records panel shows RFIs and defects for the selected equipment tag.
+Commissioning-pack cross-link remains deferred because packs are keyed by
+area/system rather than tag in the current API.
+"""
+
+from __future__ import annotations
+
+import csv
+import io
+from pathlib import Path
+from typing import Any
+
+import pandas as pd
+import streamlit as st
+
+from src import config
+from src.domain.errors import AppError
+from src.domain.models import EquipmentItem
+from src.infrastructure.equipment_io import read_equipment_csv
+from src.services import (
+    ai_workflow_service,
+    defect_service,
+    equipment_service,
+    rfi_service,
+)
+from src.ui import _ai
+
+_EDITABLE_COLUMNS = (
+    "tag",
+    "equipment_type",
+    "manufacturer",
+    "model",
+    "serial_no",
+    "location",
+    "duty_description",
+    "capacity_kw",
+    "refrigerant_type",
+    "refrigerant_charge_kg",
+)
+
+
+def _require_project() -> str | None:
+    pid = st.session_state.get("sel_project_id")
+    if not pid:
+        st.info("Select or create a project first (Home).", icon="📁")
+        return None
+    return pid
+
+
+def _items_to_df(items: list[EquipmentItem]) -> pd.DataFrame:
+    if not items:
+        return pd.DataFrame(
+            {
+                c: pd.Series(
+                    dtype=(
+                        "float64"
+                        if c in {"capacity_kw", "refrigerant_charge_kg"}
+                        else "object"
+                    )
+                )
+                for c in _EDITABLE_COLUMNS
+            }
+        )
+    return pd.DataFrame([i.model_dump() for i in items])[list(_EDITABLE_COLUMNS)]
+
+
+def _df_to_items(df: pd.DataFrame) -> list[EquipmentItem]:
+    out: list[EquipmentItem] = []
+    for _, row in df.iterrows():
+        tag = row.get("tag")
+        if pd.isna(tag) or not str(tag).strip():
+            continue
+        payload: dict = {"tag": str(tag).strip()}
+        for col in _EDITABLE_COLUMNS[1:]:
+            value = row.get(col)
+            if value is None or pd.isna(value):
+                continue
+            text = str(value).strip()
+            if not text:
+                continue
+            if col in ("capacity_kw", "refrigerant_charge_kg"):
+                try:
+                    payload[col] = float(text)
+                except ValueError:
+                    st.warning(
+                        f"Skipping non-numeric {col} on tag {tag!r}: {text!r}"
+                    )
+                    continue
+            else:
+                payload[col] = text
+        try:
+            out.append(EquipmentItem(**payload))
+        except Exception as exc:  # noqa: BLE001
+            st.warning(f"Skipping invalid row for tag {tag!r}: {exc}")
+    return out
+
+
+def _csv_export_bytes(items: list[EquipmentItem]) -> bytes:
+    """UTF-8 with BOM (UI/UX §4.5 — Excel-friendly)."""
+    buf = io.StringIO()
+    buf.write("﻿")
+    writer = csv.DictWriter(buf, fieldnames=list(_EDITABLE_COLUMNS))
+    writer.writeheader()
+    for item in items:
+        row = item.model_dump()
+        writer.writerow({c: ("" if row.get(c) is None else row[c]) for c in _EDITABLE_COLUMNS})
+    return buf.getvalue().encode("utf-8")
+
+
+def _import_csv_panel(project_id: str) -> None:
+    with st.expander("⬆ Import equipment CSV", expanded=False):
+        uploaded = st.file_uploader(
+            "Choose a CSV file",
+            type=["csv"],
+            key="equip_csv_uploader",
+        )
+        if uploaded is None:
+            st.caption(
+                "Required column: `tag`. All other columns optional. "
+                "Header matching is case-insensitive."
+            )
+            return
+        # Stash to disk so the CSV reader (which expects a path) can run.
+        stash = Path(config.settings.data_dir) / "tmp" / uploaded.name
+        stash.parent.mkdir(parents=True, exist_ok=True)
+        stash.write_bytes(uploaded.getvalue())
+        try:
+            items, info = read_equipment_csv(stash)
+        except AppError as exc:
+            st.error(f"{exc.code}: {exc.message}")
+            return
+        st.success(
+            f"Parsed {len(items)} row(s) from {uploaded.name}. "
+            f"Skipped {len(info['bad_rows'])} blank-tag row(s)."
+        )
+        if info["unknown_columns"]:
+            st.caption(
+                "Unknown columns ignored: "
+                f"{', '.join(info['unknown_columns'])}"
+            )
+        if st.button(
+            "✅ Import these rows (upsert by tag)",
+            type="primary",
+            key="equip_csv_apply",
+        ):
+            try:
+                touched = equipment_service.import_schedule(
+                    project_id, items, actor=config.settings.default_actor
+                )
+            except AppError as exc:
+                st.error(f"{exc.code}: {exc.message}")
+                return
+            st.success(f"✅ Imported {touched} row(s).")
+            st.session_state.pop("equip_grid_df", None)
+            st.rerun()
+
+
+def _normalisation_panel(project_id: str, current: list[EquipmentItem]) -> None:
+    state_key = "equip_ai_normalisation"
+    meta_key = f"{state_key}_meta"
+
+    with st.expander("AI: equipment schedule normalisation", expanded=False):
+        st.caption(
+            "Compares a supplier schedule against the DocSync equipment fields "
+            "and current project tags. Advisory only — import/save remains manual."
+        )
+        ready = _ai.render_ai_status(compact=True)
+        if not ready:
+            return
+
+        uploaded = st.file_uploader(
+            "Supplier schedule CSV",
+            type=["csv"],
+            key="equip_norm_uploader",
+        )
+        pasted = st.text_area(
+            "Or paste supplier schedule CSV text",
+            key="equip_norm_text",
+            height=140,
+            placeholder="Tag,Description,Duty,Location\nAHU-01,Supply air unit,...",
+        )
+        supplier_text = ""
+        if uploaded is not None:
+            supplier_text = uploaded.getvalue().decode("utf-8-sig", errors="replace")
+        elif pasted.strip():
+            supplier_text = pasted
+
+        col_gen, col_clear = st.columns([2, 1])
+        has_draft = bool(st.session_state.get(state_key))
+        run = col_gen.button(
+            "Regenerate normalisation"
+            if has_draft
+            else "Analyse supplier schedule",
+            key=f"{state_key}_generate",
+            disabled=not supplier_text.strip(),
+            use_container_width=True,
+        )
+        if col_clear.button(
+            "Clear",
+            key=f"{state_key}_clear",
+            disabled=not has_draft,
+            use_container_width=True,
+        ):
+            st.session_state.pop(state_key, None)
+            st.session_state.pop(meta_key, None)
+            st.rerun()
+
+        if run:
+            context = _equipment_normalisation_context(current, supplier_text)
+            try:
+                with st.spinner(f"Asking {config.settings.local_ai_model}..."):
+                    result = ai_workflow_service.equipment_schedule_normalisation(
+                        project_id,
+                        context,
+                        actor=config.settings.default_actor,
+                    )
+            except AppError as exc:
+                st.error(f"{exc.code}: {exc.message}")
+                return
+            except Exception as exc:  # noqa: BLE001
+                st.error(f"Unexpected local AI error: {exc}")
+                return
+            parsed = ai_workflow_service.parse_equipment_schedule_normalisation(
+                result.content
+            )
+            st.session_state[state_key] = parsed
+            st.session_state[meta_key] = {
+                "model": result.model,
+                "audit_id": result.audit_id,
+            }
+            st.toast(
+                "Normalisation draft generated. Review before editing/importing."
+            )
+
+        parsed = st.session_state.get(state_key)
+        if not parsed:
+            st.caption(
+                "Upload or paste a supplier schedule, then generate an advisory "
+                "mapping. Nothing is imported automatically."
+            )
+            return
+
+        meta = st.session_state.get(meta_key) or {}
+        if meta:
+            st.caption(
+                "Draft-only AI assist recorded (no records or files saved): "
+                f"model `{meta.get('model', '—')}` · audit "
+                f"`{meta.get('audit_id', '—')}`"
+            )
+
+        mappings = parsed.get("column_mappings") or []
+        matches = parsed.get("equipment_matches") or []
+        if mappings:
+            st.markdown("**Suggested column mappings**")
+            st.dataframe(mappings, use_container_width=True, hide_index=True)
+        if matches:
+            st.markdown("**Suggested equipment matches**")
+            st.dataframe(matches, use_container_width=True, hide_index=True)
+        _render_bullets(
+            "Unmatched supplier rows", parsed.get("unmatched_supplier_rows") or []
+        )
+        _render_bullets(
+            "Normalisation notes", parsed.get("normalisation_notes") or []
+        )
+        st.json(parsed, expanded=False)
+
+
+def _equipment_normalisation_context(
+    current: list[EquipmentItem],
+    supplier_text: str,
+) -> dict[str, Any]:
+    columns: list[str] = []
+    rows: list[dict[str, str]] = []
+    try:
+        reader = csv.DictReader(io.StringIO(supplier_text))
+        columns = list(reader.fieldnames or [])
+        for idx, row in enumerate(reader):
+            if idx >= 40:
+                break
+            rows.append(
+                {str(k): str(v or "").strip() for k, v in row.items() if k}
+            )
+    except csv.Error:
+        rows = []
+
+    return {
+        "docsync_fields": list(_EDITABLE_COLUMNS),
+        "current_equipment": [
+            item.model_dump(exclude_none=True) for item in current[:100]
+        ],
+        "supplier_columns": columns,
+        "supplier_rows": rows,
+        "supplier_text_preview": supplier_text[:6000],
+    }
+
+
+def _render_bullets(label: str, values: list[str]) -> None:
+    if not values:
+        return
+    st.markdown(f"**{label}**")
+    for value in values:
+        st.markdown(f"- {value}")
+
+
+def _grid_editor(project_id: str, current: list[EquipmentItem]) -> None:
+    df = st.session_state.get("equip_grid_df")
+    if df is None:
+        df = _items_to_df(current)
+        st.session_state["equip_grid_df"] = df
+
+    edited = st.data_editor(
+        df,
+        num_rows="dynamic",
+        use_container_width=True,
+        column_config={
+            "tag": st.column_config.TextColumn("Tag", required=True),
+            "equipment_type": st.column_config.TextColumn("Type"),
+            "manufacturer": st.column_config.TextColumn("Manufacturer"),
+            "model": st.column_config.TextColumn("Model"),
+            "serial_no": st.column_config.TextColumn("Serial #"),
+            "location": st.column_config.TextColumn("Location"),
+            "duty_description": st.column_config.TextColumn("Duty"),
+            "capacity_kw": st.column_config.NumberColumn(
+                "Capacity (kW)", min_value=0.0, step=0.5
+            ),
+            "refrigerant_type": st.column_config.TextColumn("Refrigerant"),
+            "refrigerant_charge_kg": st.column_config.NumberColumn(
+                "Charge (kg)", min_value=0.0, step=0.1
+            ),
+        },
+        key="equip_grid_editor",
+    )
+    st.session_state["equip_grid_df"] = edited
+
+    col_save, col_dl, _ = st.columns([2, 2, 6])
+    if col_save.button(
+        "💾 Save changes (upsert by tag)", type="primary", key="equip_save"
+    ):
+        items = _df_to_items(edited)
+        try:
+            touched = equipment_service.import_schedule(
+                project_id, items, actor=config.settings.default_actor
+            )
+        except AppError as exc:
+            st.error(f"{exc.code}: {exc.message}")
+            return
+        st.success(f"✅ Saved {touched} row(s).")
+        st.session_state.pop("equip_grid_df", None)
+        st.rerun()
+
+    col_dl.download_button(
+        "⬇ Download CSV",
+        data=_csv_export_bytes(current),
+        file_name="equipment_schedule.csv",
+        mime="text/csv",
+        key="equip_dl",
+        disabled=not current,
+    )
+
+
+def _linked_records_panel(project_id: str, current: list[EquipmentItem]) -> None:
+    if not current:
+        return
+    st.divider()
+    st.markdown("### Linked records")
+    tag = st.selectbox(
+        "Equipment tag",
+        options=[item.tag for item in current],
+        key="equip_linked_tag",
+    )
+    try:
+        rfis = [
+            r for r in rfi_service.list(project_id)
+            if r.get("related_equipment_tag") == tag
+        ]
+        defects = [
+            d for d in defect_service.list(project_id)
+            if d.get("equipment_tag") == tag
+        ]
+    except AppError as exc:
+        st.error(f"{exc.code}: {exc.message}")
+        return
+
+    col_rfi, col_defect = st.columns(2)
+    with col_rfi:
+        st.caption(f"RFIs ({len(rfis)})")
+        if rfis:
+            st.dataframe(
+                [
+                    {
+                        "#": r.get("number") or r["rfi_id"],
+                        "Title": r["title"],
+                        "Status": r["status"],
+                        "Due": r.get("response_due_date") or "",
+                    }
+                    for r in rfis
+                ],
+                hide_index=True,
+                use_container_width=True,
+            )
+        else:
+            st.caption("No linked RFIs.")
+    with col_defect:
+        st.caption(f"Defects ({len(defects)})")
+        if defects:
+            st.dataframe(
+                [
+                    {
+                        "Location": d.get("location") or "",
+                        "Description": d["description"],
+                        "Severity": d["severity"],
+                        "Status": d["status"],
+                    }
+                    for d in defects
+                ],
+                hide_index=True,
+                use_container_width=True,
+            )
+        else:
+            st.caption("No linked defects.")
+
+
+def render() -> None:
+    st.header("Equipment Schedule")
+    project_id = _require_project()
+    if not project_id:
+        return
+
+    try:
+        current = equipment_service.list_equipment(project_id)
+    except AppError as exc:
+        st.error(f"{exc.code}: {exc.message}")
+        return
+
+    _import_csv_panel(project_id)
+    _normalisation_panel(project_id, current)
+    st.divider()
+
+    st.markdown(f"### Equipment rows ({len(current)})")
+    if not current and st.session_state.get("equip_grid_df") is None:
+        st.caption(
+            "No equipment yet. Import a CSV above or add rows in the table "
+            "below — every row needs a unique tag."
+        )
+    _grid_editor(project_id, current)
+    _linked_records_panel(project_id, current)
