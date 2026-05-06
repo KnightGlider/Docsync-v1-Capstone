@@ -1365,6 +1365,45 @@ def _normalise_workflow_content(
         "- **sequence of key events**"
     ):
         return _fallback_audit_timeline(_format_context_for_prompt(context))
+    if task == AiWorkflowTask.COMPARE_CHANGE_SUMMARY and "**what changed**" not in text.lower():
+        return (
+            "- **What changed** — AI draft unavailable. Review the metadata changes below manually.\n"
+            "- **Risks for site** — Assess commissioning, tag reconciliation, and RFI impacts from the compare report.\n"
+            "- **Documents and tags to re-check** — See the compare report for specific follow-ups."
+        )
+    if task == AiWorkflowTask.TAG_RECONCILIATION_EXPLAINER and "**likely causes**" not in text.lower():
+        return (
+            "- **Likely causes** — AI draft unavailable. Review mismatch patterns manually.\n"
+            "- **Approval cautions** — Inspect low-confidence suggestions before bulk approval.\n"
+            "- **Reviewer QA notes** — Verify all high-confidence mappings and check for duplicate targets."
+        )
+    if task == AiWorkflowTask.RFI_DRAFT and "**title**" not in text.lower():
+        return (
+            "- **Title** — [Draft unavailable — please complete manually]\n"
+            "- **Query** — Describe what is unclear and what answer is required.\n"
+            "- **References** — Add relevant drawing IDs or equipment tags if known.\n"
+            "- **Answer required by** — TBD"
+        )
+    if task == AiWorkflowTask.DEFECT_RESOLUTION_DRAFT and "**resolution notes**" not in text.lower():
+        return (
+            "- **Resolution notes** — Draft unavailable. Describe the corrective action taken.\n"
+            "- **Verification check** — Describe how the fix should be confirmed (retest, photo, sign-off).\n"
+            "- **Follow-up** — None"
+        )
+    if task == AiWorkflowTask.PROCUREMENT_MITIGATION and "**recommended sequence**" not in text.lower():
+        return (
+            "AI draft unavailable. Draft the mitigation plan manually using the three canonical levers:\n"
+            "1. Negotiate a later deposit with the supplier.\n"
+            "2. Bring forward the next progress claim.\n"
+            "3. Increase the buffer_days on the affected items.\n\n"
+            "**Recommended sequence** — Identify which lever applies first and action it."
+        )
+    if task == AiWorkflowTask.COMMISSIONING_MISSING_ITEMS_SUMMARY and "**subject**" not in text.lower():
+        return (
+            "- **Subject** — Missing commissioning pack items — action required\n"
+            "- **Body** — Draft unavailable. List each missing item from the pack manifest, its typical owner, and the evidence required.\n"
+            "- **Priority** — Review the pack manifest for any items that block handover."
+        )
     return text
 
 
