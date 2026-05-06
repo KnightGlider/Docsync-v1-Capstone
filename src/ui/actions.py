@@ -300,10 +300,20 @@ def _render_patch_panel(project_id: str, row: dict) -> None:
             value=row.get("assignee") or "",
             key=f"actions_patch_assignee_{row['action_id']}",
         )
-        new_due = col_e.date_input(
-            "Due date",
-            value=_date_from_iso(row.get("due_date")),
-            key=f"actions_patch_due_{row['action_id']}",
+        existing_due = _date_from_iso(row.get("due_date"))
+        has_due = col_e.checkbox(
+            "Has due date",
+            value=existing_due is not None,
+            key=f"actions_patch_has_due_{row['action_id']}",
+        )
+        new_due = (
+            col_e.date_input(
+                "Due date",
+                value=existing_due or date.today(),
+                key=f"actions_patch_due_{row['action_id']}",
+            )
+            if has_due
+            else None
         )
         new_notes = st.text_area(
             "Notes",
@@ -324,8 +334,11 @@ def _render_patch_panel(project_id: str, row: dict) -> None:
         patch_kwargs["trade"] = new_trade
     if (new_assignee or None) != (row.get("assignee") or None):
         patch_kwargs["assignee"] = new_assignee or None
-    if new_due is not None and new_due.isoformat() != (row.get("due_date") or ""):
-        patch_kwargs["due_date"] = new_due
+    if has_due:
+        if new_due is not None and new_due.isoformat() != (row.get("due_date") or ""):
+            patch_kwargs["due_date"] = new_due
+    elif row.get("due_date"):
+        patch_kwargs["due_date"] = None
     if (new_notes or None) != (row.get("notes") or None):
         patch_kwargs["notes"] = new_notes or None
 
