@@ -43,7 +43,7 @@ from src.infrastructure.checklist import (
     sha256_hex,
     write_pack_manifest,
 )
-from src.infrastructure.file_store import ensure_dir, output_dir
+from src.infrastructure.file_store import ensure_dir, output_dir, staged_directory
 from src.infrastructure.logging_utils import get_logger, new_correlation_id
 from src.persistence.db import get_conn
 from src.persistence.repositories import (
@@ -157,113 +157,114 @@ def build_pack(
     checklist = read_checklist(req.checklist_template)
     items_by_label = {item.item: item for item in checklist}
 
-    out_dir = ensure_dir(output_dir("packs", pack_id))
-    _ensure_category_tree(out_dir)
+    # B3 FIX: build the entire pack in a sibling temp directory; rename
+    # to the final output_dir only after the inner conn block commits. A
+    # failed audit/DB write deletes the staging tree and the final pack
+    # folder never appears.
+    final_out_dir = output_dir("packs", pack_id)
 
     manifest_files: list[dict[str, Any]] = []
     pdf_paths: list[Path] = []
     items_with_attachments: set[str] = set()
+    has_merged = False
 
-    with get_conn() as conn:
-        _require_project(conn, project_id)
-        # Resolve every attachment up front so we fail fast on bad input
-        # before any files are written.
-        resolved: list[tuple[PackAttachment, Path]] = [
-            (att, _resolve_attachment(conn, project_id, att))
-            for att in req.attachments
-        ]
+    with staged_directory(final_out_dir) as staging:
+        _ensure_category_tree(staging)
 
-        for att, src in resolved:
-            category = _category_for_item(att.checklist_item, items_by_label)
-            copied = _copy_attachment(src, out_dir, category)
-            manifest_files.append(
-                {
-                    "item": att.checklist_item,
-                    "category": category,
-                    "filename": copied.name,
-                    "stored_path": copied.relative_to(out_dir).as_posix(),
-                    "source": att.source,
-                    "checksum": sha256_hex(copied),
-                }
-            )
-            if att.checklist_item:
-                items_with_attachments.add(att.checklist_item)
-            if copied.suffix.lower() == ".pdf":
-                pdf_paths.append(copied)
+        with get_conn() as conn:
+            _require_project(conn, project_id)
+            # Resolve every attachment up front so we fail fast on bad input
+            # before any files are written.
+            resolved: list[tuple[PackAttachment, Path]] = [
+                (att, _resolve_attachment(conn, project_id, att))
+                for att in req.attachments
+            ]
 
-        missing_items = [
-            it.item
-            for it in checklist
-            if it.required and it.item not in items_with_attachments
-        ]
+            for att, src in resolved:
+                category = _category_for_item(att.checklist_item, items_by_label)
+                copied = _copy_attachment(src, staging, category)
+                manifest_files.append(
+                    {
+                        "item": att.checklist_item,
+                        "category": category,
+                        "filename": copied.name,
+                        "stored_path": copied.relative_to(staging).as_posix(),
+                        "source": att.source,
+                        "checksum": sha256_hex(copied),
+                    }
+                )
+                if att.checklist_item:
+                    items_with_attachments.add(att.checklist_item)
+                if copied.suffix.lower() == ".pdf":
+                    pdf_paths.append(copied)
 
-        merged_path: str | None = None
-        merge_skipped: list[dict[str, str]] = []
-        if req.merge_pdfs:
-            merge_target = out_dir / "merged.pdf"
-            merge_result = pdf_tools.merge_pdfs(pdf_paths, merge_target)
-            merge_skipped = list(merge_result.skipped)
-            # If non-PDF attachments came in via browse paths, surface them too.
-            for _att, src in resolved:
-                if src.suffix.lower() != ".pdf":
-                    merge_skipped.append(
-                        {"file": src.name, "reason": "non-PDF attachment"}
-                    )
-            merged_path = merge_result.output_path
+            missing_items = [
+                it.item
+                for it in checklist
+                if it.required and it.item not in items_with_attachments
+            ]
 
-        manifest_path = out_dir / "pack_manifest.json"
-        manifest_payload: dict[str, Any] = {
-            "pack_id": pack_id,
-            "project_id": project_id,
-            "area_or_system": req.area_or_system,
-            "checklist_template": req.checklist_template,
-            "generated_at": now_iso,
-            "actor": actor,
-            "files": manifest_files,
-            "missing_items": missing_items,
-            "merge_pdfs": bool(req.merge_pdfs),
-            "merged_pdf": (
-                Path(merged_path).relative_to(out_dir).as_posix()
-                if merged_path
-                else None
-            ),
-            "merge_skipped": merge_skipped,
-        }
-        write_pack_manifest(manifest_path, manifest_payload)
+            merge_skipped: list[dict[str, str]] = []
+            if req.merge_pdfs:
+                merge_target = staging / "merged.pdf"
+                merge_result = pdf_tools.merge_pdfs(pdf_paths, merge_target)
+                merge_skipped = list(merge_result.skipped)
+                # If non-PDF attachments came in via browse paths, surface them too.
+                for _att, src in resolved:
+                    if src.suffix.lower() != ".pdf":
+                        merge_skipped.append(
+                            {"file": src.name, "reason": "non-PDF attachment"}
+                        )
+                has_merged = merge_result.output_path is not None
 
-        commissioning_packs_insert(
-            conn,
-            {
+            manifest_payload: dict[str, Any] = {
                 "pack_id": pack_id,
                 "project_id": project_id,
                 "area_or_system": req.area_or_system,
-                "checklist_path": req.checklist_template,
-                "output_path": out_dir.as_posix(),
-                "missing_items_json": json.dumps(missing_items),
+                "checklist_template": req.checklist_template,
                 "generated_at": now_iso,
-            },
-        )
+                "actor": actor,
+                "files": manifest_files,
+                "missing_items": missing_items,
+                "merge_pdfs": bool(req.merge_pdfs),
+                "merged_pdf": "merged.pdf" if has_merged else None,
+                "merge_skipped": merge_skipped,
+            }
+            write_pack_manifest(staging / "pack_manifest.json", manifest_payload)
 
-        refrigerant_record_id: str | None = None
-        if req.refrigerant_record is not None:
-            refrigerant_record_id = _insert_refrigerant(
-                conn, pack_id, req.refrigerant_record
+            commissioning_packs_insert(
+                conn,
+                {
+                    "pack_id": pack_id,
+                    "project_id": project_id,
+                    "area_or_system": req.area_or_system,
+                    "checklist_path": req.checklist_template,
+                    "output_path": final_out_dir.as_posix(),
+                    "missing_items_json": json.dumps(missing_items),
+                    "generated_at": now_iso,
+                },
             )
 
-        audit_id = audit_service.record(
-            event_type=EventType.PACK_GENERATE.value,
-            project_id=project_id,
-            actor=actor,
-            payload={
-                "pack_id": pack_id,
-                "area_or_system": req.area_or_system,
-                "missing_count": len(missing_items),
-                "attachment_count": len(manifest_files),
-                "merged": merged_path is not None,
-            },
-            correlation_id=correlation_id,
-            conn=conn,
-        )
+            refrigerant_record_id: str | None = None
+            if req.refrigerant_record is not None:
+                refrigerant_record_id = _insert_refrigerant(
+                    conn, pack_id, req.refrigerant_record
+                )
+
+            audit_id = audit_service.record(
+                event_type=EventType.PACK_GENERATE.value,
+                project_id=project_id,
+                actor=actor,
+                payload={
+                    "pack_id": pack_id,
+                    "area_or_system": req.area_or_system,
+                    "missing_count": len(missing_items),
+                    "attachment_count": len(manifest_files),
+                    "merged": has_merged,
+                },
+                correlation_id=correlation_id,
+                conn=conn,
+            )
 
     log.info(
         "pack_generate",
@@ -277,9 +278,11 @@ def build_pack(
     )
     return CommissioningPackResult(
         pack_id=pack_id,
-        output_path=out_dir.as_posix(),
-        merged_pdf=merged_path,
-        manifest=manifest_path.as_posix(),
+        output_path=final_out_dir.as_posix(),
+        merged_pdf=(
+            (final_out_dir / "merged.pdf").as_posix() if has_merged else None
+        ),
+        manifest=(final_out_dir / "pack_manifest.json").as_posix(),
         missing_items=missing_items,
         refrigerant_record_id=refrigerant_record_id,
         audit_id=audit_id,
