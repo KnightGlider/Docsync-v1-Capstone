@@ -13,7 +13,7 @@ the build log for supervisor confirmation rather than inventing schema drift.
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import UTC, date, datetime
 from typing import Any
 
 from src.domain.enums import EventType, RfiStatus
@@ -38,7 +38,7 @@ _CLOSED_STATUSES = {RfiStatus.ANSWERED.value, RfiStatus.CLOSED.value}
 
 
 def _today() -> date:
-    return date.today()
+    return datetime.now(UTC).date()
 
 
 def _clean_optional(value: str | None) -> str | None:
@@ -203,7 +203,7 @@ def patch(
     )
 
 
-def list(project_id: str, only_overdue: bool = False) -> list[dict]:
+def list(project_id: str, only_overdue: bool = False) -> list[dict]:  # noqa: A001
     """Return RFIs for a project, optionally filtered to overdue rows."""
     today = _today()
     with get_conn() as conn:

@@ -332,7 +332,9 @@ C:\Users\jhuyn\Documents\Claude\Capstone - ChatGPT\
 4. **No new dependencies beyond Architecture §2 allow-list** — if something
    is missing it's intentional. The allow-list includes: `streamlit`,
    `sqlalchemy`, `pydantic`, `pypdf`, `python-docx`, `rapidfuzz`,
-   `pytest`, `ruff`. Ollama is called via stdlib HTTP.
+   `pytest`, `ruff`, `python-json-logger` (structured logging), `pandas`
+   (data display), and `plotly` (cashflow charts). Ollama is called via
+   stdlib HTTP.
 
 5. **AU locale in UI, ISO-8601 UTC in storage** — `dd/mm/yyyy` and `$` on
    screen; UTC ISO strings in DB and all API boundaries.

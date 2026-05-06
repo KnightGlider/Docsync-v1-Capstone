@@ -35,6 +35,7 @@ from src.domain.models import (
     PackAttachment,
     RefrigerantRecord,
 )
+from src.infrastructure import pdf_tools
 from src.infrastructure.checklist import (
     PACK_CATEGORIES,
     ChecklistItem,
@@ -44,7 +45,6 @@ from src.infrastructure.checklist import (
 )
 from src.infrastructure.file_store import ensure_dir, output_dir
 from src.infrastructure.logging_utils import get_logger, new_correlation_id
-from src.infrastructure.pdf_tools import merge_pdfs
 from src.persistence.db import get_conn
 from src.persistence.repositories import (
     commissioning_packs_get,
@@ -201,7 +201,7 @@ def build_pack(
         merge_skipped: list[dict[str, str]] = []
         if req.merge_pdfs:
             merge_target = out_dir / "merged.pdf"
-            merge_result = merge_pdfs(pdf_paths, merge_target)
+            merge_result = pdf_tools.merge_pdfs(pdf_paths, merge_target)
             merge_skipped = list(merge_result.skipped)
             # If non-PDF attachments came in via browse paths, surface them too.
             for _att, src in resolved:

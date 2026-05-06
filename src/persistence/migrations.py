@@ -26,4 +26,10 @@ def _ensure_document_ai_priority(engine: Engine) -> None:
     if "ai_priority" in columns:
         return
     with engine.begin() as conn:
-        conn.execute(text("ALTER TABLE documents ADD COLUMN ai_priority TEXT"))
+        conn.execute(
+            text(
+                "ALTER TABLE documents ADD COLUMN ai_priority TEXT "
+                "CHECK (ai_priority IS NULL OR ai_priority IN "
+                "('Low','Medium','High','Critical'))"
+            )
+        )

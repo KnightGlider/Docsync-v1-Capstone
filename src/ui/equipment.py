@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import csv
 import io
+from datetime import date
 from pathlib import Path
 from typing import Any
 
@@ -24,6 +25,7 @@ from src import config
 from src.domain.errors import AppError
 from src.domain.models import EquipmentItem
 from src.infrastructure.equipment_io import read_equipment_csv
+from src.infrastructure.fmt import fmt_date_au
 from src.services import (
     ai_workflow_service,
     defect_service,
@@ -52,6 +54,14 @@ def _require_project() -> str | None:
         st.info("Select or create a project first (Home).", icon="📁")
         return None
     return pid
+
+
+def _date_from_iso(raw: str | None) -> date | None:
+    return date.fromisoformat(raw) if raw else None
+
+
+def _fmt_raw_date(raw: str | None) -> str:
+    return fmt_date_au(_date_from_iso(raw))
 
 
 def _items_to_df(items: list[EquipmentItem]) -> pd.DataFrame:
@@ -398,7 +408,7 @@ def _linked_records_panel(project_id: str, current: list[EquipmentItem]) -> None
                         "#": r.get("number") or r["rfi_id"],
                         "Title": r["title"],
                         "Status": r["status"],
-                        "Due": r.get("response_due_date") or "",
+                        "Due": _fmt_raw_date(r.get("response_due_date")),
                     }
                     for r in rfis
                 ],

@@ -29,7 +29,7 @@ from src.infrastructure.checklist import read_checklist
 from src.services import ai_workflow_service, commissioning_service, register_service
 from src.ui import _ai
 
-_TEMPLATE_DIR = Path("data") / "templates" / "commissioning"
+_TEMPLATE_DIR = Path(config.settings.data_dir) / "templates" / "commissioning"
 _REFRIG_TYPES = ("R32", "R410A", "R134a", "R290", "R744 (CO₂)", "Other")
 
 

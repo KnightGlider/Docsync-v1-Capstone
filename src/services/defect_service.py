@@ -203,7 +203,7 @@ def patch(
     )
 
 
-def list(project_id: str, status_filter: str | None = None) -> list[dict]:
+def list(project_id: str, status_filter: str | None = None) -> list[dict]:  # noqa: A001
     """Return defects for a project, optionally filtered by status."""
     status = _validate_status_filter(status_filter)
     with get_conn() as conn:

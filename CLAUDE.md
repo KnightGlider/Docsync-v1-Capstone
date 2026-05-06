@@ -25,7 +25,10 @@ changes.
 
 1. One module per session per Playbook §4 build order.
 2. Mirror signatures from API Contract §7 exactly — no drift.
-3. No new dependencies beyond Architecture §2 allow-list.
+3. No new dependencies beyond Architecture §2 allow-list: `streamlit`,
+   `sqlalchemy`, `pydantic`, `pypdf`, `python-docx`, `rapidfuzz`, `pytest`,
+   `ruff`, `python-json-logger` (structured logging), `pandas` (data display),
+   and `plotly` (cashflow charts).
 4. Every state-changing branch emits an audit event; audit row shares the
    primary transaction so it rolls back together (Playbook rule 7).
 5. Tests first, target ≥80 % per-module line coverage; acceptance tests from
