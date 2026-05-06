@@ -20,6 +20,7 @@ Contract highlights:
 from __future__ import annotations
 
 import difflib
+import json
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -40,9 +41,12 @@ from src.infrastructure.exporters import (
     read_summary_json,
     write_compare_csv,
     write_compare_html,
-    write_summary_json,
 )
-from src.infrastructure.file_store import ensure_dir, output_dir
+from src.infrastructure.file_store import (
+    output_dir,
+    staged_writes,
+    write_text_atomic,
+)
 from src.infrastructure.logging_utils import get_logger, new_correlation_id
 from src.persistence.db import get_conn
 from src.persistence.repositories import (
@@ -264,7 +268,10 @@ def compare_versions(
             preview = None
             likely = None
 
-        out_dir = ensure_dir(output_dir("compare", compare_id))
+        # B3 FIX: compute summary.json content in memory; write AFTER commit.
+        # The summary path is deterministic from compare_id, so the DB row
+        # records it before the file exists.
+        out_dir = output_dir("compare", compare_id)
         summary_path = out_dir / "summary.json"
         payload = {
             "compare_id": compare_id,
@@ -289,7 +296,9 @@ def compare_versions(
             "text_diff_preview": preview,
             "likely_changed_sections": likely,
         }
-        write_summary_json(summary_path, payload)
+        summary_text = json.dumps(
+            payload, indent=2, default=str, ensure_ascii=False
+        )
 
         compare_runs_insert(
             conn,
@@ -318,6 +327,9 @@ def compare_versions(
             conn=conn,
         )
 
+    # Transaction committed — write summary.json atomically.
+    write_text_atomic(summary_path, summary_text)
+
     log.info(
         "compare_run",
         extra={
@@ -344,52 +356,61 @@ def export_compare(
     compare_id: str,
     actor: str = "local_user",
 ) -> ExportResult:
-    """FR-4.5, FR-10 — write HTML + CSV alongside the summary; flip exported_flag."""
+    """FR-4.5, FR-10 — write HTML + CSV alongside the summary; flip exported_flag.
+
+    B3 FIX: HTML+CSV are written into a sibling temp pair via staged_writes;
+    they are renamed atomically only after compare_runs_update + audit_service
+    commit. A failed DB commit deletes the temps; final paths never see a
+    partial state.
+    """
     correlation_id = new_correlation_id()
-    with get_conn() as conn:
-        project = _require_project(conn, project_id)
-        row = compare_runs_get(conn, compare_id)
-        if row is None or row["project_id"] != project_id:
-            raise NotFoundError(
-                f"Compare run {compare_id!r} not found.",
-                {"field": "compare_id"},
+    out_dir = output_dir("compare", compare_id)
+    html_path = out_dir / "report.html"
+    csv_path = out_dir / "report.csv"
+
+    with staged_writes([html_path, csv_path]) as staged:
+        with get_conn() as conn:
+            project = _require_project(conn, project_id)
+            row = compare_runs_get(conn, compare_id)
+            if row is None or row["project_id"] != project_id:
+                raise NotFoundError(
+                    f"Compare run {compare_id!r} not found.",
+                    {"field": "compare_id"},
+                )
+
+            summary = read_summary_json(Path(row["summary_path"]))
+            metadata_changes = summary.get("metadata_changes", [])
+
+            # Write into staging — finals only become visible on clean exit.
+            write_compare_csv(staged[csv_path], metadata_changes)
+            write_compare_html(
+                staged[html_path],
+                project_name=project["name"],
+                actor=actor,
+                generated_at=_now_utc(),
+                compare_id=compare_id,
+                left_label=summary["left"]["label"],
+                right_label=summary["right"]["label"],
+                metadata_changes=metadata_changes,
+                text_diff_status=summary["text_diff_status"],
+                text_diff_reason=summary.get("text_diff_reason"),
+                text_diff_preview=summary.get("text_diff_preview"),
+                likely_changed_sections=summary.get("likely_changed_sections"),
             )
 
-        summary = read_summary_json(Path(row["summary_path"]))
-        out_dir = ensure_dir(output_dir("compare", compare_id))
-        html_path = out_dir / "report.html"
-        csv_path = out_dir / "report.csv"
-
-        metadata_changes = summary.get("metadata_changes", [])
-        write_compare_csv(csv_path, metadata_changes)
-        write_compare_html(
-            html_path,
-            project_name=project["name"],
-            actor=actor,
-            generated_at=_now_utc(),
-            compare_id=compare_id,
-            left_label=summary["left"]["label"],
-            right_label=summary["right"]["label"],
-            metadata_changes=metadata_changes,
-            text_diff_status=summary["text_diff_status"],
-            text_diff_reason=summary.get("text_diff_reason"),
-            text_diff_preview=summary.get("text_diff_preview"),
-            likely_changed_sections=summary.get("likely_changed_sections"),
-        )
-
-        compare_runs_update(conn, compare_id, {"exported_flag": 1})
-        audit_service.record(
-            event_type=EventType.COMPARE_EXPORT.value,
-            project_id=project_id,
-            actor=actor,
-            payload={
-                "compare_id": compare_id,
-                "report_path": html_path.as_posix(),
-                "csv_path": csv_path.as_posix(),
-            },
-            correlation_id=correlation_id,
-            conn=conn,
-        )
+            compare_runs_update(conn, compare_id, {"exported_flag": 1})
+            audit_service.record(
+                event_type=EventType.COMPARE_EXPORT.value,
+                project_id=project_id,
+                actor=actor,
+                payload={
+                    "compare_id": compare_id,
+                    "report_path": html_path.as_posix(),
+                    "csv_path": csv_path.as_posix(),
+                },
+                correlation_id=correlation_id,
+                conn=conn,
+            )
 
     log.info(
         "compare_export",
