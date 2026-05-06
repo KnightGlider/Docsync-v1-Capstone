@@ -42,7 +42,7 @@ from src.domain.models import (
     TagSourcePaths,
     TagSuggestion,
 )
-from src.infrastructure.file_store import ensure_dir, output_dir
+from src.infrastructure.file_store import output_dir, staged_writes
 from src.infrastructure.logging_utils import get_logger, new_correlation_id
 from src.infrastructure.tag_io import (
     read_tag_csv,
@@ -290,104 +290,115 @@ def approve(
     csv_path = out_dir / "reconciled_tags.csv"
     html_path = out_dir / "reconciliation_report.html"
 
-    with get_conn() as conn:
-        project = _require_project(conn, project_id)
-        run = tag_runs_get(conn, run_id)
-        if run is None or run["project_id"] != project_id:
-            raise NotFoundError(
-                f"Tag run {run_id!r} not found.", {"field": "run_id"}
-            )
+    # B3 FIX: write the live csv + html into sibling temps via staged_writes.
+    # The temp→final renames happen on clean staged_writes exit, which is
+    # AFTER the inner conn block has committed. A failed audit/DB write
+    # deletes both temps; the live files never see a partial state.
+    with staged_writes([csv_path, html_path]) as staged:
+        with get_conn() as conn:
+            project = _require_project(conn, project_id)
+            run = tag_runs_get(conn, run_id)
+            if run is None or run["project_id"] != project_id:
+                raise NotFoundError(
+                    f"Tag run {run_id!r} not found.", {"field": "run_id"}
+                )
 
-        existing = tag_mappings_for_run(conn, run_id)
-        existing_ids = {m["mapping_id"] for m in existing}
-        unknown = [mid for mid in req.approved_mapping_ids if mid not in existing_ids]
-        if unknown:
-            raise ValidationError(
-                f"Unknown mapping_id(s) for run {run_id}: {unknown}",
-                {"field": "approved_mapping_ids", "unknown": unknown},
-            )
+            existing = tag_mappings_for_run(conn, run_id)
+            existing_ids = {m["mapping_id"] for m in existing}
+            unknown = [
+                mid for mid in req.approved_mapping_ids if mid not in existing_ids
+            ]
+            if unknown:
+                raise ValidationError(
+                    f"Unknown mapping_id(s) for run {run_id}: {unknown}",
+                    {"field": "approved_mapping_ids", "unknown": unknown},
+                )
 
-        # FR-6.7 snapshot prior outputs BEFORE overwriting.
-        if csv_path.exists() or html_path.exists():
-            # Use the audit-service helper so back-to-back approvals in the
-            # same second don't silently overwrite each other's snapshots.
-            snap_dir = audit_service._unique_snapshot_dir(out_dir / "snapshots")
-            for src in (csv_path, html_path):
-                if src.exists():
-                    shutil.copy2(src, snap_dir / src.name)
+            # FR-6.7 snapshot prior outputs BEFORE overwriting. The snapshot
+            # is a backup of the existing live files (still in place at this
+            # point — staged temps haven't been renamed in yet). If the audit
+            # below fails, the rollback leaves the live files unchanged and
+            # the snapshot becomes a redundant orphan (acceptable).
+            if csv_path.exists() or html_path.exists():
+                snap_dir = audit_service._unique_snapshot_dir(
+                    out_dir / "snapshots"
+                )
+                for src in (csv_path, html_path):
+                    if src.exists():
+                        shutil.copy2(src, snap_dir / src.name)
 
-        # Reset prior approvals, then flip the selected subset.
-        tag_mappings_reset_approved(conn, run_id)
-        flipped = tag_mappings_approve(conn, run_id, req.approved_mapping_ids)
+            # Reset prior approvals, then flip the selected subset.
+            tag_mappings_reset_approved(conn, run_id)
+            flipped = tag_mappings_approve(conn, run_id, req.approved_mapping_ids)
 
-        ensure_dir(out_dir)
-        approved_rows = [
-            {
-                "from_tag": m["from_tag"],
-                "to_tag": m["to_tag"],
-                "rule_applied": m["rule_applied"],
-                "confidence": float(m["confidence"]),
-                "sources_present": {},
-            }
-            for m in existing
-            if m["mapping_id"] in set(req.approved_mapping_ids)
-        ]
-        rejected_rows = [
-            {
-                "from_tag": m["from_tag"],
-                "to_tag": m["to_tag"],
-                "rule_applied": m["rule_applied"],
-                "confidence": float(m["confidence"]),
-                "sources_present": {},
-            }
-            for m in existing
-            if m["mapping_id"] not in set(req.approved_mapping_ids)
-        ]
+            approved_set = set(req.approved_mapping_ids)
+            approved_rows = [
+                {
+                    "from_tag": m["from_tag"],
+                    "to_tag": m["to_tag"],
+                    "rule_applied": m["rule_applied"],
+                    "confidence": float(m["confidence"]),
+                    "sources_present": {},
+                }
+                for m in existing
+                if m["mapping_id"] in approved_set
+            ]
+            rejected_rows = [
+                {
+                    "from_tag": m["from_tag"],
+                    "to_tag": m["to_tag"],
+                    "rule_applied": m["rule_applied"],
+                    "confidence": float(m["confidence"]),
+                    "sources_present": {},
+                }
+                for m in existing
+                if m["mapping_id"] not in approved_set
+            ]
 
-        write_reconciled_csv(csv_path, approved_rows)
-        write_reconciliation_html(
-            html_path,
-            project_name=project["name"],
-            actor=actor,
-            generated_at=_now_utc(),
-            run_id=run_id,
-            summary={
-                "approved": len(approved_rows),
-                "rejected": len(rejected_rows),
-                "total_suggested": len(existing),
-                "missing_count": run["missing_count"],
-                "duplicate_count": run["duplicate_count"],
-            },
-            approved_mappings=approved_rows,
-            rejected_mappings=rejected_rows,
-        )
-
-        approved_at = _now_iso_utc()
-        tag_runs_update(
-            conn,
-            run_id,
-            {
-                "approved_flag": 1,
-                "approved_at": approved_at,
-                "approved_by": actor,
-                "mapping_path": csv_path.as_posix(),
-            },
-        )
-        audit_id = audit_service.record(
-            event_type=EventType.TAG_APPROVE.value,
-            project_id=project_id,
-            actor=actor,
-            payload={
-                "run_id": run_id,
-                "approved_count": flipped,
-                "outputs": {
-                    "reconciled_csv": csv_path.as_posix(),
-                    "report": html_path.as_posix(),
+            write_reconciled_csv(staged[csv_path], approved_rows)
+            write_reconciliation_html(
+                staged[html_path],
+                project_name=project["name"],
+                actor=actor,
+                generated_at=_now_utc(),
+                run_id=run_id,
+                summary={
+                    "approved": len(approved_rows),
+                    "rejected": len(rejected_rows),
+                    "total_suggested": len(existing),
+                    "missing_count": run["missing_count"],
+                    "duplicate_count": run["duplicate_count"],
                 },
-            },
-            correlation_id=correlation_id,
-            conn=conn,
-        )
+                approved_mappings=approved_rows,
+                rejected_mappings=rejected_rows,
+            )
+
+            approved_at = _now_iso_utc()
+            tag_runs_update(
+                conn,
+                run_id,
+                {
+                    "approved_flag": 1,
+                    "approved_at": approved_at,
+                    "approved_by": actor,
+                    "mapping_path": csv_path.as_posix(),
+                },
+            )
+            audit_id = audit_service.record(
+                event_type=EventType.TAG_APPROVE.value,
+                project_id=project_id,
+                actor=actor,
+                payload={
+                    "run_id": run_id,
+                    "approved_count": flipped,
+                    "outputs": {
+                        "reconciled_csv": csv_path.as_posix(),
+                        "report": html_path.as_posix(),
+                    },
+                },
+                correlation_id=correlation_id,
+                conn=conn,
+            )
 
     log.info(
         "tag_approve",
