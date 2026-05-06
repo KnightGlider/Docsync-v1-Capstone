@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import json
 import shutil
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -45,7 +46,11 @@ from src.domain.errors import (
 )
 from src.domain.ids import new_id
 from src.domain.models import AuditEventRead, RollbackRequest, RollbackResult
-from src.infrastructure.file_store import ensure_dir, output_dir
+from src.infrastructure.file_store import (
+    copy_file_atomic,
+    ensure_dir,
+    output_dir,
+)
 from src.infrastructure.logging_utils import get_logger, new_correlation_id
 from src.persistence.db import get_conn
 from src.persistence.repositories import (
@@ -165,7 +170,17 @@ def rollback(
     req: RollbackRequest,
     actor: str = "local_user",
 ) -> RollbackResult:
-    """FR-9.3 / FR-9.4 — restore the most recent snapshot for a workflow."""
+    """FR-9.3 / FR-9.4 — restore the most recent snapshot for a workflow.
+
+    B3 FIX: validation + planning happen inside the conn block so the audit
+    row commits as part of the same transaction; the actual FS restoration
+    runs AFTER the conn commits. A failed audit means no FS change has been
+    attempted yet (no orphan-snapshot/half-restored state).
+
+    Trade-off: if the post-commit FS restore raises, the audit row exists
+    for a rollback that did not complete. The user retries; the next attempt
+    will see the original state and re-plan from scratch.
+    """
     if not req.target_run_id or not req.target_run_id.strip():
         raise ValidationError(
             "target_run_id must not be blank.", {"field": "target_run_id"}
@@ -180,11 +195,11 @@ def rollback(
             )
 
         if req.workflow_type == "tag_reconciliation":
-            restored, snap_dir_str = _rollback_tag(
+            snap_dir_str, executor = _plan_tag_rollback(
                 conn, project_id, req.target_run_id
             )
         elif req.workflow_type == "commissioning_pack":
-            restored, snap_dir_str = _rollback_pack(
+            snap_dir_str, executor = _plan_pack_rollback(
                 conn, project_id, req.target_run_id
             )
         else:
@@ -207,6 +222,9 @@ def rollback(
             conn=conn,
         )
 
+    # Audit committed — now mutate the filesystem.
+    executor()
+
     log.info(
         "rollback",
         extra={
@@ -218,7 +236,7 @@ def rollback(
         },
     )
     return RollbackResult(
-        rolled_back=restored,
+        rolled_back=True,
         restored_snapshot=snap_dir_str,
         audit_id=audit_id,
     )
@@ -256,10 +274,14 @@ def _unique_snapshot_dir(snapshots_root: Path) -> Path:
     return ensure_dir(candidate)
 
 
-def _rollback_tag(
+def _plan_tag_rollback(
     conn: Connection, project_id: str, run_id: str
-) -> tuple[bool, str]:
-    """Restore the latest tag-run snapshot over the live outputs."""
+) -> tuple[str, Callable[[], None]]:
+    """Validate against DB; return (target snapshot path, FS executor closure).
+
+    The executor is invoked AFTER the audit row commits so a failed audit
+    cannot leave the filesystem in a partially-restored state.
+    """
     run_row = tag_runs_get(conn, run_id)
     if run_row is None or run_row["project_id"] != project_id:
         raise RollbackTargetMissingError(
@@ -276,27 +298,35 @@ def _rollback_tag(
             {"field": "target_run_id"},
         )
 
-    # FR-9.4: snapshot the CURRENT live state into a guaranteed-unique folder.
-    pre_snap_dir = _unique_snapshot_dir(snapshots_root)
-    for name in _TAG_LIVE_FILES:
-        live = out_dir / name
-        if live.exists():
-            shutil.copy2(live, pre_snap_dir / name)
+    def execute() -> None:
+        # FR-9.4: snapshot the CURRENT live state into a unique folder.
+        pre_snap_dir = _unique_snapshot_dir(snapshots_root)
+        for name in _TAG_LIVE_FILES:
+            live = out_dir / name
+            if live.exists():
+                copy_file_atomic(live, pre_snap_dir / name)
+        # Restore each known live file from the target snapshot.
+        for name in _TAG_LIVE_FILES:
+            src = target_snap / name
+            if src.exists():
+                copy_file_atomic(src, out_dir / name)
 
-    # Restore each known live file from the snapshot.
-    for name in _TAG_LIVE_FILES:
-        src = target_snap / name
-        if src.exists():
-            ensure_dir(out_dir)
-            shutil.copy2(src, out_dir / name)
-
-    return True, target_snap.as_posix()
+    return target_snap.as_posix(), execute
 
 
-def _rollback_pack(
+def _plan_pack_rollback(
     conn: Connection, project_id: str, pack_id: str
-) -> tuple[bool, str]:
-    """Snapshot then remove the live pack folder; pack folder remains for re-rollback."""
+) -> tuple[str, Callable[[], None]]:
+    """Validate against DB; return (pre-snapshot path, FS executor closure).
+
+    Pack rollback un-publishes the live pack folder by copying it into a
+    fresh snapshot then removing the live entries (snapshots/ subtree
+    excepted). Pack folder is kept on disk so a re-rollback could restore.
+
+    The pre-snapshot path is reserved here so the audit payload can record
+    where the live state will go; the actual copy + delete only run after
+    the audit commits.
+    """
     pack_row = commissioning_packs_get(conn, pack_id)
     if pack_row is None or pack_row["project_id"] != project_id:
         raise RollbackTargetMissingError(
@@ -314,23 +344,24 @@ def _rollback_pack(
     snapshots_root = out_dir / _SNAPSHOT_DIR_NAME
     pre_snap_dir = _unique_snapshot_dir(snapshots_root)
 
-    # Copy every top-level entry except the snapshots root itself.
-    for entry in out_dir.iterdir():
-        if entry.name == _SNAPSHOT_DIR_NAME:
-            continue
-        target = pre_snap_dir / entry.name
-        if entry.is_dir():
-            shutil.copytree(entry, target)
-        else:
-            shutil.copy2(entry, target)
+    def execute() -> None:
+        # Copy every top-level entry except the snapshots root itself.
+        for entry in out_dir.iterdir():
+            if entry.name == _SNAPSHOT_DIR_NAME:
+                continue
+            target = pre_snap_dir / entry.name
+            if entry.is_dir():
+                shutil.copytree(entry, target)
+            else:
+                copy_file_atomic(entry, target)
 
-    # Remove the live state (everything except snapshots/).
-    for entry in list(out_dir.iterdir()):
-        if entry.name == _SNAPSHOT_DIR_NAME:
-            continue
-        if entry.is_dir():
-            shutil.rmtree(entry, ignore_errors=True)
-        else:
-            entry.unlink(missing_ok=True)
+        # Remove the live state (everything except snapshots/).
+        for entry in list(out_dir.iterdir()):
+            if entry.name == _SNAPSHOT_DIR_NAME:
+                continue
+            if entry.is_dir():
+                shutil.rmtree(entry, ignore_errors=True)
+            else:
+                entry.unlink(missing_ok=True)
 
-    return True, pre_snap_dir.as_posix()
+    return pre_snap_dir.as_posix(), execute
