@@ -315,6 +315,9 @@ def render() -> None:
     project_id = _require_project()
     if not project_id:
         return
+    if st.session_state.get("comm_last_project_id") != project_id:
+        st.session_state.pop("comm_attachments", None)
+        st.session_state["comm_last_project_id"] = project_id
     area, template_path = _step_one_scope()
     if not template_path:
         return
