@@ -22,6 +22,11 @@ def _require_project() -> str | None:
     return pid
 
 
+@st.cache_data(ttl=30)
+def _cached_snapshot(project_id: str) -> dict:
+    return ai_workflow_service.build_project_snapshot(project_id)
+
+
 def _metric_row(snapshot: dict) -> None:
     register = snapshot["register"]
     rfis = snapshot["rfis"]
@@ -51,7 +56,7 @@ def render() -> None:
     if project_id is None:
         return
 
-    snapshot = ai_workflow_service.build_project_snapshot(project_id)
+    snapshot = _cached_snapshot(project_id)
     _ai.render_ai_status(compact=False)
     st.divider()
 

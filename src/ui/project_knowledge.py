@@ -27,6 +27,19 @@ def _history_key(project_id: str) -> str:
     return f"project_knowledge_history_{project_id}"
 
 
+@st.cache_data(ttl=60)
+def _cached_search(
+    project_id: str,
+    question: str,
+    include_project_files: bool,
+):
+    return project_knowledge_service.search(
+        project_id,
+        question,
+        include_project_files=include_project_files,
+    )
+
+
 def render() -> None:
     st.header("Project Knowledge Chat")
     st.caption(
@@ -86,11 +99,7 @@ def render() -> None:
 def _run_search(project_id: str, question: str, include_project_files: bool) -> None:
     try:
         with st.spinner("Searching project evidence..."):
-            hits = project_knowledge_service.search(
-                project_id,
-                question,
-                include_project_files=include_project_files,
-            )
+            hits = _cached_search(project_id, question, include_project_files)
     except AppError as exc:
         st.error(f"{exc.code}: {exc.message}")
         return

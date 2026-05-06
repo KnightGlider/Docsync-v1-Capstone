@@ -34,6 +34,7 @@ log = get_logger(__name__)
 
 _ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _ISO_DATETIME_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}")
+_MAX_USER_INSTRUCTION = 500
 
 
 class AiWorkflowTask(StrEnum):
@@ -790,7 +791,7 @@ def parse_tasks_from_change(content: str) -> list[dict[str, Any]]:
         title = str(raw.get("title") or "").strip()
         if not title:
             continue
-        title = title[:_TRUNCATE_TITLE]
+        title = title[:80]
         description = str(raw.get("description") or "").strip()[
             :_TRUNCATE_DESCRIPTION
         ] or None
@@ -1223,6 +1224,8 @@ def run_task(
 
     # Validates the selected project before any AI or audit side effect.
     project_service.get_project(project_id)
+    if user_instruction and len(user_instruction) > _MAX_USER_INSTRUCTION:
+        user_instruction = user_instruction[:_MAX_USER_INSTRUCTION]
     messages = build_messages(task_id, context, user_instruction=user_instruction)
     response = local_ai_service.chat(
         messages,
