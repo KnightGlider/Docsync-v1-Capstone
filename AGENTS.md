@@ -53,7 +53,7 @@ with the current root files and update the build log when project state changes.
 | 12 | Document AI extraction backbone (Stage 2) | ✅ done | 19 green (16 ai_workflow + 2 register svc + 1 UI) | parser + smoke tested |
 | 13 | Stage 3 Gemma workflows | ✅ done | 11 green (9 ai_workflow + 2 UI; Compare smoke extended) | parser + smoke tested |
 
-Overall suite: 322 passed (UI mostly manual; Home, Local AI Assistant
+Overall suite: 355 passed (UI mostly manual; Home, Local AI Assistant
 cockpit, Audit, Compare, Tag, Procurement, RFI, Defects, and Commissioning
 AI panel `streamlit.testing` smoke tests cover unavailable-Ollama paths;
 Project Knowledge Chat has service + UI smoke coverage; Register now has
@@ -339,6 +339,10 @@ opt-in demo seed now covers the full walkthrough dataset including a
 - **Equipment empty-grid dtype fix.** The Equipment Schedule page now gives the
   empty editable grid stable text/number dtypes so Streamlit does not infer
   `tag` as float when a project has zero equipment rows.
+- **Phase E test debt pass completed.** Added the B4 deterministic managed-path
+  upload regression, repository guard-clause coverage, and non-AI UI smoke
+  regressions for Action Register null due dates and Commissioning project
+  attachment isolation.
 
 ## Known Unresolved Spec Questions
 
@@ -361,4 +365,5 @@ Stages 1-3 of the Gemma feature brief are shipped: Action Register /
 `tasks_from_change`, the Register document-analysis backbone (Gap & Risk
 Scanner, Document Priority Ranking, HVAC Scope Extraction), plus Stage 3
 Schedule Impact Predictor, Tender Quote Compliance Checker, and Equipment
-Schedule Normalisation. Suite is now 322 passed.
+Schedule Normalisation. Phase E test debt coverage is added. Suite is now
+355 passed.

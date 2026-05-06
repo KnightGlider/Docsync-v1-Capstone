@@ -448,6 +448,39 @@ def test_upload_db_failure_leaves_no_disk_artifact(project_id, monkeypatch, tmp_
         )
 
 
+def test_upload_db_failure_leaves_no_deterministic_managed_path(
+    project_id, monkeypatch, tmp_env
+):
+    filename = "L1-HVAC-B-RevA.pdf"
+    expected_doc_id = "doc_phase_e_b4"
+    expected_path = (
+        tmp_env["data_dir"]
+        / "projects"
+        / project_id
+        / "uploads"
+        / f"{expected_doc_id}_{filename}"
+    )
+
+    def deterministic_id(prefix: str) -> str:
+        if prefix == "doc":
+            return expected_doc_id
+        return f"{prefix}_phase_e_b4"
+
+    def fail_insert(conn, row):
+        raise RuntimeError("db insert failed after managed path assignment")
+
+    monkeypatch.setattr("src.services.register_service.new_id", deterministic_id)
+    monkeypatch.setattr("src.services.register_service.documents_insert", fail_insert)
+
+    with pytest.raises(RuntimeError, match="managed path assignment"):
+        register_service.upload_documents(project_id, [_file(filename, b"phase-e")])
+
+    assert register_service.list_documents(project_id) == []
+    assert not expected_path.exists()
+    events = audit_service.list_events(project_id=project_id)
+    assert all(e.event_type != "document_upload" for e in events)
+
+
 def test_upload_writes_files_only_after_commit(project_id, monkeypatch):
     """The atomic write happens AFTER the DB transaction commits, not inside it."""
     from src.infrastructure.file_store import uploads_dir
