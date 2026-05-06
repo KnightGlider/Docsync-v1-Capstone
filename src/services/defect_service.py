@@ -11,7 +11,6 @@ stored row points at that managed copy, preserving the source image as-is.
 
 from __future__ import annotations
 
-import shutil
 from pathlib import Path
 from typing import Any
 
@@ -19,7 +18,10 @@ from src.domain.enums import DefectStatus, EventType
 from src.domain.errors import InvalidPathError, NotFoundError, ValidationError
 from src.domain.ids import new_id
 from src.domain.models import DefectCreate, DefectPatch
-from src.infrastructure.file_store import ensure_dir, project_dir
+from src.infrastructure.file_store import (
+    copy_file_atomic,
+    project_dir,
+)
 from src.infrastructure.logging_utils import get_logger, new_correlation_id
 from src.persistence.db import get_conn
 from src.persistence.repositories import (
@@ -55,7 +57,15 @@ def _validate_create(req: DefectCreate) -> None:
         )
 
 
-def _copy_photo(project_id: str, defect_id: str, photo_path: str | None) -> str | None:
+def _plan_photo_copy(
+    project_id: str, defect_id: str, photo_path: str | None
+) -> tuple[Path, Path] | None:
+    """Validate the source photo and resolve its managed-tree destination.
+
+    Returns (source, dest) so the caller can run the copy AFTER its DB
+    transaction commits (B5 — see AUDIT_AND_REMEDIATION.md). Returns None
+    when no photo was supplied.
+    """
     cleaned = _clean_optional(photo_path)
     if cleaned is None:
         return None
@@ -64,10 +74,8 @@ def _copy_photo(project_id: str, defect_id: str, photo_path: str | None) -> str 
         raise InvalidPathError(
             f"Photo path {cleaned!r} does not exist.", {"field": "photo_path"}
         )
-    dest_dir = ensure_dir(project_dir(project_id) / "defect_photos")
-    dest = dest_dir / f"{defect_id}_{source.name}"
-    shutil.copy2(source, dest)
-    return dest.as_posix()
+    dest = project_dir(project_id) / "defect_photos" / f"{defect_id}_{source.name}"
+    return source, dest
 
 
 def _patch_fields(patch: DefectPatch, existing: dict[str, Any]) -> dict[str, Any]:
@@ -122,9 +130,15 @@ def create(
     correlation_id = new_correlation_id()
     defect_id = new_id("defect")
 
+    # B5 FIX: validate the source photo and compute the managed-tree
+    # destination BEFORE opening the transaction. The actual copy happens
+    # AFTER the DB+audit commit so a rolled-back insert never leaves an
+    # orphan photo on disk.
+    copy_plan = _plan_photo_copy(project_id, defect_id, req.photo_path)
+    stored_photo = copy_plan[1].as_posix() if copy_plan else None
+
     with get_conn() as conn:
         _require_project(conn, project_id)
-        stored_photo = _copy_photo(project_id, defect_id, req.photo_path)
         row = {
             "defect_id": defect_id,
             "project_id": project_id,
@@ -153,11 +167,15 @@ def create(
                 "severity": row["severity"],
                 "status": row["status"],
                 "equipment_tag": row["equipment_tag"],
-                "photo_path": stored_photo,
+                "has_photo": stored_photo is not None,
             },
             correlation_id=correlation_id,
             conn=conn,
         )
+
+    # Transaction committed — copy the photo into the managed tree atomically.
+    if copy_plan is not None:
+        copy_file_atomic(copy_plan[0], copy_plan[1])
 
     log.info(
         "defect_create",
