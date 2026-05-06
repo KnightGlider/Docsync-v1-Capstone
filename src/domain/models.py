@@ -46,7 +46,6 @@ class DocumentPatch(BaseModel):
     level: str | None = None
     discipline: str | None = None
     ai_priority: Literal["Low", "Medium", "High", "Critical"] | None = None
-    notes: str | None = None
 
 
 class ParsedFilename(BaseModel):
