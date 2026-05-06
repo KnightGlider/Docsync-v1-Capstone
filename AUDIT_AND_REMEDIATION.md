@@ -191,13 +191,15 @@ These are real findings, but fixing them in the same session as the
 above carries regression risk we don't want to take without an explicit
 green-light from the user:
 
-- **B3 — Audit-first ordering of FS ops in approve / pack / rollback.**
-  The correct fix is to stage writes to a temp dir, record the audit row,
-  then atomically move into place. That's a non-trivial refactor across
-  three services with FS test coverage that would all need updating. We
-  flag this as the highest-priority follow-up. Decision-log entry added.
-- **B4, B5 — register/defect partial-batch leakage.** Same shape as B3;
-  defer to the same staged-write follow-up.
+- ~~**B3 — Audit-first ordering of FS ops in approve / pack / rollback.**~~
+  ~~The correct fix is to stage writes to a temp dir, record the audit row,~~
+  ~~then atomically move into place. That's a non-trivial refactor across~~
+  ~~three services with FS test coverage that would all need updating. We~~
+  ~~flag this as the highest-priority follow-up. Decision-log entry added.~~
+  **RESOLVED 2026-05-06 (Phase C)** — see §7 below.
+- ~~**B4, B5 — register/defect partial-batch leakage.** Same shape as B3;~~
+  ~~defer to the same staged-write follow-up.~~
+  **RESOLVED 2026-05-06 (Phase C)** — see §7 below.
 - **B8 — UTC→Sydney display.** Touches every audit-log render and
   potentially every UI smoke test that asserts a formatted timestamp.
   Needs a spec call: the SRS says "AU locale dd/mm/yyyy" (which is the
@@ -259,3 +261,109 @@ audited.
 - Tests grow by ~3–5 cases. Coverage doesn't drop on any module.
 - The "dirty workspace" complaint is closed by committing the
   consolidated state at the end.
+
+---
+
+## 7 · Phase C addendum — staged-write refactor (2026-05-06)
+
+After the consolidated commit landed, a parallel-agent code review
+(`REVIEW.md`) identified a previously-undocumented instance of B3 in
+`compare_service` (`compare_versions` and `export_compare`). Phase C
+addresses that finding alongside the original B3/B4/B5 by introducing
+atomic-write primitives and applying them across all six affected
+service paths.
+
+### What changed
+
+**New primitives in `src/infrastructure/file_store.py`**
+- `write_bytes_atomic(path, data)` — temp+rename via `os.replace` in the
+  same directory; `os.fsync` before rename for power-loss durability.
+- `write_text_atomic(path, text, encoding="utf-8")` — convenience
+  wrapper.
+- `copy_file_atomic(source, dest)` — copy-to-temp + rename for promoting
+  user-supplied files (defect photos) into the managed tree.
+- `staged_writes(final_paths)` — context manager that allocates one temp
+  sibling per final path; renames all on clean exit, deletes all on
+  exception. Use for multi-file batches that must become observable as a
+  consistent set.
+- `staged_directory(final_dir)` — context manager that yields a sibling
+  temp directory; renames to `final_dir` on clean exit. Use for
+  directory-scoped outputs (commissioning packs).
+
+18 unit tests in `tests/infrastructure/test_file_store.py` lock the
+atomicity, rollback, and same-filesystem placement guarantees.
+
+**Service refactors (one commit each)**
+- `register_service.upload_documents` (B4) — accumulates
+  `(final_path, content)` tuples during the txn; calls
+  `write_bytes_atomic` only after commit. New regression test
+  `test_upload_db_failure_leaves_no_disk_artifact` monkeypatches
+  `documents_insert` to raise after content was queued; asserts no
+  orphan bytes remain on disk. The prior wrong-direction test
+  (monkeypatching `Path.write_bytes`) is replaced.
+- `defect_service.create` (B5) — splits photo handling into
+  `_plan_photo_copy` (validation + dest path resolution; runs before
+  txn) and a post-commit `copy_file_atomic` call. Audit payload also
+  switches `photo_path` (absolute local path) → `has_photo: bool` to
+  remove machine-layout leakage (I2-Services from REVIEW.md).
+- `compare_service.compare_versions` (C2) — serialises summary payload
+  in memory; calls `write_text_atomic` after commit.
+- `compare_service.export_compare` (C2) — wraps the conn block in
+  `staged_writes([html_path, csv_path])`. Renames happen after the
+  inner conn commits.
+- `tag_service.approve` (B3) — wraps the conn block in
+  `staged_writes([csv_path, html_path])`. Snapshot of existing live
+  state still happens inside the conn block (orphan-snapshot-on-audit-
+  fail is acceptable since live files are unchanged at that point).
+- `commissioning_service.build_pack` (B3) — wraps the conn block in
+  `staged_directory(final_out_dir)`. The entire pack tree (categories,
+  attachments, manifest, merged.pdf) is built in staging; the final
+  pack folder appears atomically only after the inner conn commits.
+- `audit_service.rollback` (B3) — splits each helper into a planning
+  phase (validation + audit-payload data, runs inside conn) and an
+  executor closure (FS work, runs after conn commits). A failed audit
+  means the executor never runs; the filesystem stays in pre-rollback
+  state.
+
+**Defense-in-depth refactors**
+- `exporters.py::write_summary_json/write_compare_csv/write_compare_html`
+  — internal final-write goes through `write_text_atomic`. CSV writers
+  buffer to `StringIO` with explicit `\r\n` line terminators.
+- `tag_io.py::write_reconciled_csv/write_reconciliation_html` — same.
+- `checklist.py::write_pack_manifest` — same.
+
+These are independent of the staged-write services: even when a
+service writes through a single `write_*` call without staging, the
+final write itself is now crash-safe (no partial file at the final
+path).
+
+### Trade-off explicitly accepted
+
+The fixes guarantee atomicity of the FS work *relative to the DB
+transaction* — a rolled-back transaction never leaves orphan files,
+and a successful transaction's FS effect is atomic per-file
+(`write_bytes_atomic`, `copy_file_atomic`) or per-directory
+(`staged_directory`).
+
+The residual risk: if a *post-commit* atomic-rename itself fails (disk
+full, permission revoked between commit and rename, antivirus
+interference), the DB has the row and the file is missing. For a
+single-user local SQLite tool with same-directory rename, this is
+extremely unlikely. No janitor process is included to detect orphan
+DB rows; user retry is the recovery path.
+
+### Test status
+
+Suite: 344 passed (was 325 — added 18 primitive tests + 1 new B4
+regression test). Ruff clean. `import app` OK.
+
+### Commits
+
+- `c61cb3a` feat(file_store): atomic-write primitives + 18 tests
+- `376fa2b` refactor(infra): writers use atomic primitives
+- `dffef4a` fix(register): defer disk write until after DB commit (B4)
+- `44dd43c` fix(defects): defer photo copy until after DB commit (B5)
+- `8dbcc6a` fix(compare): defer summary + export writes (C2/B3)
+- `0188b53` fix(tags): defer approve writes via staged_writes (B3)
+- `a0b9e94` fix(commissioning): build pack in staged_directory (B3)
+- `2b0f89f` fix(audit): rollback uses plan + post-commit executor (B3)
