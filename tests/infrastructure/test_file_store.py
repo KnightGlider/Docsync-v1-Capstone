@@ -24,7 +24,6 @@ from src.infrastructure.file_store import (
     write_text_atomic,
 )
 
-
 # --- write_bytes_atomic ----------------------------------------------------
 
 

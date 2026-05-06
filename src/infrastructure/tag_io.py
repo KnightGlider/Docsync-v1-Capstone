@@ -12,11 +12,13 @@ from __future__ import annotations
 
 import csv
 import html
+import io
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 from src.domain.errors import CsvMissingColumnError, CsvParseError
+from src.infrastructure.file_store import write_text_atomic
 
 CSV_BOM = "﻿"
 
@@ -88,22 +90,20 @@ def write_reconciled_csv(
     path: Path, mapping_rows: list[dict[str, Any]]
 ) -> None:
     """One row per approved mapping. UTF-8 with BOM for Excel (FR-10.2)."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("w", encoding="utf-8", newline="") as fh:
-        fh.write(CSV_BOM)
-        writer = csv.writer(fh)
+    buf = io.StringIO()
+    buf.write(CSV_BOM)
+    writer = csv.writer(buf, lineterminator="\r\n")
+    writer.writerow(["from_tag", "to_tag", "rule_applied", "confidence"])
+    for r in mapping_rows:
         writer.writerow(
-            ["from_tag", "to_tag", "rule_applied", "confidence"]
+            [
+                r.get("from_tag", ""),
+                r.get("to_tag", ""),
+                r.get("rule_applied", ""),
+                f"{float(r.get('confidence', 0.0)):.2f}",
+            ]
         )
-        for r in mapping_rows:
-            writer.writerow(
-                [
-                    r.get("from_tag", ""),
-                    r.get("to_tag", ""),
-                    r.get("rule_applied", ""),
-                    f"{float(r.get('confidence', 0.0)):.2f}",
-                ]
-            )
+    write_text_atomic(path, buf.getvalue())
 
 
 def write_reconciliation_html(
@@ -118,7 +118,6 @@ def write_reconciliation_html(
     rejected_mappings: list[dict[str, Any]],
 ) -> None:
     """Standalone reconciliation report (FR-6.6)."""
-    path.parent.mkdir(parents=True, exist_ok=True)
 
     def _row(r: dict[str, Any]) -> str:
         srcs = r.get("sources_present") or {}
@@ -193,4 +192,4 @@ def write_reconciliation_html(
 </body>
 </html>
 """
-    path.write_text(doc, encoding="utf-8")
+    write_text_atomic(path, doc)

@@ -9,19 +9,21 @@ from __future__ import annotations
 
 import csv
 import html
+import io
 import json
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from src.infrastructure.file_store import write_text_atomic
+
 CSV_BOM = "\ufeff"
 
 
 def write_summary_json(path: Path, payload: dict[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(
+    write_text_atomic(
+        path,
         json.dumps(payload, indent=2, default=str, ensure_ascii=False),
-        encoding="utf-8",
     )
 
 
@@ -33,19 +35,19 @@ def write_compare_csv(
     path: Path, metadata_changes: list[dict[str, Any]]
 ) -> None:
     """Write metadata_changes rows. UTF-8 with BOM for Excel (FR-10.2)."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("w", encoding="utf-8", newline="") as fh:
-        fh.write(CSV_BOM)
-        writer = csv.writer(fh)
-        writer.writerow(["field", "before", "after"])
-        for change in metadata_changes:
-            writer.writerow(
-                [
-                    change.get("field", ""),
-                    _render_cell(change.get("before")),
-                    _render_cell(change.get("after")),
-                ]
-            )
+    buf = io.StringIO()
+    buf.write(CSV_BOM)
+    writer = csv.writer(buf, lineterminator="\r\n")
+    writer.writerow(["field", "before", "after"])
+    for change in metadata_changes:
+        writer.writerow(
+            [
+                change.get("field", ""),
+                _render_cell(change.get("before")),
+                _render_cell(change.get("after")),
+            ]
+        )
+    write_text_atomic(path, buf.getvalue())
 
 
 def write_compare_html(
@@ -64,7 +66,6 @@ def write_compare_html(
     likely_changed_sections: int | None,
 ) -> None:
     """Standalone HTML — no external CSS, renders cleanly in Edge/Chrome."""
-    path.parent.mkdir(parents=True, exist_ok=True)
     rows = "\n".join(
         f"        <tr><td>{html.escape(c.get('field', ''))}</td>"
         f"<td>{html.escape(_render_cell(c.get('before')))}</td>"
@@ -137,7 +138,7 @@ def write_compare_html(
 </body>
 </html>
 """
-    path.write_text(doc, encoding="utf-8")
+    write_text_atomic(path, doc)
 
 
 def _render_cell(value: Any) -> str:

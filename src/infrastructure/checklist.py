@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from src.domain.errors import CsvMissingColumnError, CsvParseError
+from src.infrastructure.file_store import write_text_atomic
 
 REQUIRED_COLUMNS: tuple[str, ...] = ("item", "required", "category")
 
@@ -111,8 +112,7 @@ def sha256_hex(path: str | Path) -> str:
 
 def write_pack_manifest(path: Path, payload: dict[str, Any]) -> None:
     """Write `pack_manifest.json` (FR-7.8). UTF-8, no BOM."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(
+    write_text_atomic(
+        path,
         json.dumps(payload, indent=2, default=str, ensure_ascii=False),
-        encoding="utf-8",
     )
