@@ -102,7 +102,9 @@ def _step_one_import(project_id: str) -> None:
             st.error(f"Unexpected error: {exc}")
             return
 
-        st.session_state["tag_last_result"] = result.model_dump(by_alias=True)
+        st.session_state[f"tag_last_result_{project_id}"] = result.model_dump(
+            by_alias=True
+        )
         st.session_state["tag_approved_ids"] = {
             s.mapping_id: True for s in result.suggestions
         }
@@ -113,7 +115,7 @@ def _step_one_import(project_id: str) -> None:
 
 
 def _step_two_review(project_id: str) -> None:
-    raw = st.session_state.get("tag_last_result")
+    raw = st.session_state.get(f"tag_last_result_{project_id}")
     if not raw:
         return
 
@@ -193,7 +195,7 @@ def _step_two_review(project_id: str) -> None:
 
 
 def _step_three_approve(project_id: str) -> None:
-    raw = st.session_state.get("tag_last_result")
+    raw = st.session_state.get(f"tag_last_result_{project_id}")
     if not raw or not raw.get("suggestions"):
         return
 
@@ -254,7 +256,7 @@ def _offer_downloads(csv_path: str, report_path: str) -> None:
 
 def _step_four_rollback(project_id: str) -> None:
     """FR-9.3 — show rollback control if a snapshot exists for the current run."""
-    raw = st.session_state.get("tag_last_result")
+    raw = st.session_state.get(f"tag_last_result_{project_id}")
     if not raw or not raw.get("run_id"):
         return
     run_id = raw["run_id"]

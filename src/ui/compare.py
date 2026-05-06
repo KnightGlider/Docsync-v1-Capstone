@@ -111,13 +111,13 @@ def _render_picker(project_id: str) -> None:
         except Exception as exc:  # noqa: BLE001
             st.error(f"Unexpected error: {exc}")
             return
-        st.session_state["cmp_last_result"] = result.model_dump()
+        st.session_state[f"cmp_last_result_{project_id}"] = result.model_dump()
         st.session_state["cmp_last_left_label"] = labels[left]
         st.session_state["cmp_last_right_label"] = labels[right]
 
 
 def _render_result(project_id: str) -> None:
-    raw = st.session_state.get("cmp_last_result")
+    raw = st.session_state.get(f"cmp_last_result_{project_id}")
     if not raw:
         return
 

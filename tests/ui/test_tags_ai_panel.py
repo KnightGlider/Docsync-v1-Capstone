@@ -18,7 +18,7 @@ def _render_tags_for_test(project_id: str) -> None:
 
     st.session_state["sel_project_id"] = project_id
     st.session_state["tag_approved_ids"] = {"map_ui_smoke": True}
-    st.session_state["tag_last_result"] = {
+    st.session_state[f"tag_last_result_{project_id}"] = {
         "run_id": "tag_ui_smoke",
         "summary": {
             "source_a_count": 2,

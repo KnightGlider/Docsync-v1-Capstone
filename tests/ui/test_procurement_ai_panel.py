@@ -22,7 +22,7 @@ def _render_procurement_for_test(project_id: str) -> None:
     from src.ui import procurement
 
     st.session_state["sel_project_id"] = project_id
-    st.session_state["proc_last_result"] = ProcurementPlanResult(
+    st.session_state[f"proc_last_result_{project_id}"] = ProcurementPlanResult(
         plan_id="proc_ui_smoke",
         items=[
             ProcurementItemResult(

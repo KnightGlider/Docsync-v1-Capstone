@@ -298,9 +298,9 @@ def render() -> None:
             st.error(f"Unexpected error: {exc}")
             return
 
-        st.session_state["proc_last_result"] = result
+        st.session_state[f"proc_last_result_{project_id}"] = result
 
-    result = st.session_state.get("proc_last_result")
+    result = st.session_state.get(f"proc_last_result_{project_id}")
     if result is None:
         return
 

@@ -280,11 +280,11 @@ def _step_four_generate(
             st.caption(
                 f"ARC refrigerant record saved (id `{result.refrigerant_record_id}`)."
             )
-        st.session_state["comm_last_result"] = result.model_dump()
+        st.session_state[f"comm_last_result_{project_id}"] = result.model_dump()
         st.session_state["comm_last_area"] = area
         st.session_state["comm_last_attachment_count"] = len(payload_attachments)
 
-    last_result = st.session_state.get("comm_last_result")
+    last_result = st.session_state.get(f"comm_last_result_{project_id}")
     if not last_result:
         return
     missing = last_result.get("missing_items") or []

@@ -19,7 +19,7 @@ def _render_compare_for_test(project_id: str) -> None:
     st.session_state["sel_project_id"] = project_id
     st.session_state["cmp_last_left_label"] = "Rev B - uploaded 01/04/2026"
     st.session_state["cmp_last_right_label"] = "Rev C - uploaded 08/04/2026"
-    st.session_state["cmp_last_result"] = {
+    st.session_state[f"cmp_last_result_{project_id}"] = {
         "compare_id": "cmp_ui_smoke",
         "summary": {
             "metadata_changes": [

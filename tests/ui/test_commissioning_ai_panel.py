@@ -23,7 +23,7 @@ def _render_commissioning_for_test(project_id: str, template_dir: str) -> None:
     st.session_state["comm_area"] = "AHU-L03-01"
     st.session_state["comm_last_area"] = "AHU-L03-01"
     st.session_state["comm_last_attachment_count"] = 0
-    st.session_state["comm_last_result"] = {
+    st.session_state[f"comm_last_result_{project_id}"] = {
         "pack_id": "pack_ui_smoke",
         "output_path": "outputs/packs/pack_ui_smoke",
         "merged_pdf": None,
