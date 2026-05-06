@@ -8,7 +8,6 @@ committed on failure). AT-2 is exercised end-to-end at the bottom.
 from __future__ import annotations
 
 import hashlib
-from pathlib import Path
 
 import pytest
 
@@ -400,22 +399,103 @@ def test_at2_upload_ten_docs_edit_three_filter(project_id):
     assert any("Plan0-RevA" in d.filename for d in by_level)
 
 
-# ---------- FR-11.3 rollback: write failure leaves no row ------------------
+# ---------- FR-11.3 rollback: B4 — DB failure leaves no orphan disk artefact
 
 
-def test_upload_failure_leaves_no_partial_row(project_id, monkeypatch):
-    """If the disk write fails, the doc+version+audit rows roll back together."""
-    def boom(_self, _data):  # signature of Path.write_bytes bound method
-        raise OSError("disk full")
+def test_upload_db_failure_leaves_no_disk_artifact(project_id, monkeypatch, tmp_env):
+    """B4 contract — if any DB write fails, no doc/version/audit row persists
+    AND no orphan bytes are written to the managed uploads tree.
 
-    monkeypatch.setattr(Path, "write_bytes", boom)
-    with pytest.raises(OSError):
+    Pre-fix, register_service.upload_documents wrote bytes to disk before
+    documents_insert. A failed insert rolled back the DB rows but left the
+    bytes on disk. The B4 fix defers all disk writes until after the DB
+    transaction commits, so a DB failure means nothing ever touches disk.
+    """
+    from src.infrastructure.file_store import uploads_dir
+    from src.persistence import repositories
+
+    real_insert = repositories.documents_insert
+    call_count = {"n": 0}
+
+    def explode_after_first(conn, row):
+        call_count["n"] += 1
+        if call_count["n"] >= 1:
+            raise RuntimeError("simulated db insert failure")
+        real_insert(conn, row)
+
+    monkeypatch.setattr(repositories, "documents_insert", explode_after_first)
+    # The service imports documents_insert by name, so patch there too.
+    monkeypatch.setattr(
+        "src.services.register_service.documents_insert", explode_after_first
+    )
+
+    with pytest.raises(RuntimeError, match="simulated db insert failure"):
         register_service.upload_documents(
-            project_id, [_file("L1-HVAC-A-RevA.pdf", b"x")]
+            project_id, [_file("L1-HVAC-A-RevA.pdf", b"orphan-bytes")]
         )
 
-    # Nothing persisted.
+    # No DB rows.
     assert register_service.list_documents(project_id) == []
     events = audit_service.list_events(project_id=project_id)
-    # only project_create, no document_upload
     assert all(e.event_type != "document_upload" for e in events)
+
+    # No orphan bytes in the managed tree.
+    target_dir = uploads_dir(project_id)
+    if target_dir.exists():
+        survivors = [p for p in target_dir.iterdir() if p.is_file()]
+        assert survivors == [], (
+            f"B4 regression — orphan files left after DB rollback: {survivors}"
+        )
+
+
+def test_upload_writes_files_only_after_commit(project_id, monkeypatch):
+    """The atomic write happens AFTER the DB transaction commits, not inside it."""
+    from src.infrastructure.file_store import uploads_dir
+    from src.persistence import db as db_module
+
+    write_call_order: list[str] = []
+    real_get_conn = db_module.get_conn
+    real_write_atomic = __import__(
+        "src.infrastructure.file_store", fromlist=["write_bytes_atomic"]
+    ).write_bytes_atomic
+
+    from contextlib import contextmanager
+
+    @contextmanager
+    def tracked_get_conn():
+        with real_get_conn() as conn:
+            yield conn
+        # context exit happens AFTER the with-block body returns, i.e. after
+        # the DB has committed. Record this at the same boundary.
+        write_call_order.append("commit")
+
+    def tracked_write_bytes_atomic(path, data):
+        write_call_order.append(f"write:{path.name}")
+        real_write_atomic(path, data)
+
+    # Patch get_conn at the import site used by the service.
+    monkeypatch.setattr(
+        "src.services.register_service.get_conn", tracked_get_conn
+    )
+    monkeypatch.setattr(
+        "src.services.register_service.write_bytes_atomic",
+        tracked_write_bytes_atomic,
+    )
+
+    register_service.upload_documents(
+        project_id, [_file("L1-HVAC-X-RevA.pdf", b"abc")]
+    )
+
+    # Commit must happen before the write.
+    assert "commit" in write_call_order
+    commit_idx = write_call_order.index("commit")
+    write_idx = next(
+        i for i, s in enumerate(write_call_order) if s.startswith("write:")
+    )
+    assert commit_idx < write_idx, (
+        f"file written before DB commit: {write_call_order}"
+    )
+    # File now exists on disk.
+    files = list(uploads_dir(project_id).iterdir())
+    assert len(files) == 1
+    assert files[0].read_bytes() == b"abc"

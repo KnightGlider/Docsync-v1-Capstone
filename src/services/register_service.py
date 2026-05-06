@@ -24,7 +24,11 @@ from src.domain.errors import FamilyMismatchError, NotFoundError, ValidationErro
 from src.domain.ids import new_id
 from src.domain.models import DocumentFilters, DocumentPatch, DocumentRead
 from src.domain.parsing import parse_filename
-from src.infrastructure.file_store import ensure_dir, uploads_dir
+from src.infrastructure.file_store import (
+    ensure_dir,
+    uploads_dir,
+    write_bytes_atomic,
+)
 from src.infrastructure.logging_utils import get_logger, new_correlation_id
 from src.persistence.db import get_conn
 from src.persistence.repositories import (
@@ -105,6 +109,7 @@ def upload_documents(
     now = _now_iso_utc()
     uploads = uploads_dir(project_id)
     results: list[DocumentRead] = []
+    pending_writes: list[tuple[Path, bytes]] = []
 
     with get_conn() as conn:
         _require_project(conn, project_id)
@@ -152,8 +157,10 @@ def upload_documents(
             document_id = new_id("doc")
             stored_path = (uploads / f"{document_id}_{filename}").as_posix()
 
-            # write bytes under the managed tree (FR-2.8)
-            Path(stored_path).write_bytes(content)
+            # B4 FIX: defer file write until after the DB+audit transaction
+            # commits. Path is deterministic from document_id so the DB row
+            # can already store it; the bytes follow on a successful commit.
+            pending_writes.append((Path(stored_path), content))
 
             doc_row = {
                 "document_id": document_id,
@@ -198,6 +205,10 @@ def upload_documents(
                 conn=conn,
             )
             results.append(_to_read(doc_row))
+
+    # Transaction committed — promote the staged bytes onto disk atomically.
+    for final_path, content in pending_writes:
+        write_bytes_atomic(final_path, content)
 
     log.info(
         "document_upload",
