@@ -90,6 +90,11 @@ def render_ai_draft(
     if context is None and context_builder is None:
         raise ValueError("render_ai_draft needs context or context_builder.")
     with st.container(border=True):
+        st.markdown(
+            "<span class='ds-badge' style='background:#EAF1F7;color:#1E466D'>"
+            "Local AI · draft only</span>",
+            unsafe_allow_html=True,
+        )
         st.markdown(f"**{title}**")
         st.caption(
             helper_text
@@ -159,8 +164,14 @@ def render_ai_draft(
                 "The reply will appear here as editable text — nothing is "
                 "saved until you submit it through the form."
             )
+            st.markdown("<div class='ds-ai-shimmer'></div>", unsafe_allow_html=True)
             return None
 
+        st.warning(
+            "⚠ **Review required** — this is a draft. Edit the text below, "
+            "then save through the form on this page. Nothing is saved until you submit.",
+            icon="✏️",
+        )
         edited = st.text_area(
             output_label,
             value=draft,
@@ -175,7 +186,7 @@ def render_ai_draft(
             meta.append(f"audit `{st.session_state[f'{key}_audit_id']}`")
         if meta:
             st.caption(
-                "Draft-only AI assist recorded (no records or files saved): "
+                "AI draft only — no records or files saved: "
                 + " · ".join(meta)
             )
         return edited
