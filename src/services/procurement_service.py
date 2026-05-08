@@ -340,7 +340,15 @@ def plan(
                 )
             )
 
+        result = ProcurementPlanResult(
+            plan_id=plan_id,
+            items=item_results,
+            cashflow_series=cashflow_series,
+            negative_windows=negative_windows,
+        )
+        result_payload = result.model_dump(mode="json")
         audit_payload: dict[str, Any] = {
+            **result_payload,
             "plan_id": plan_id,
             "item_count": len(req.items),
             "event_count": len(req.cashflow_events),
@@ -375,9 +383,4 @@ def plan(
             "negative_window_count": len(negative_windows),
         },
     )
-    return ProcurementPlanResult(
-        plan_id=plan_id,
-        items=item_results,
-        cashflow_series=cashflow_series,
-        negative_windows=negative_windows,
-    )
+    return result

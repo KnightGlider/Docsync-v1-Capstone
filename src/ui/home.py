@@ -1,33 +1,68 @@
 """Home / Dashboard page. UI/UX §5.1.
 
 Empty state: 'Create your first project to get started'.
-Populated state: KPI tiles (docs/superseded/unresolved/missing) — values are
-0 until the register and other modules ship. Upcoming procurement and recent
-activity come online as those modules land.
+Populated state: KPI tiles show live document, RFI, defect, action, and local
+AI-assist activity.
 """
 
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
+from html import escape
 
 import streamlit as st
 
 from src import config
-from src.domain.enums import DocStatus
 from src.domain.errors import AppError
 from src.domain.models import DocumentFilters, ProjectCreate
 from src.infrastructure.fmt import fmt_datetime_au
 from src.services import (
+    action_service,
     ai_workflow_service,
     audit_service,
+    defect_service,
     demo_service,
     project_service,
     register_service,
+    rfi_service,
 )
 from src.ui import _ai
 
 _FORM_OPEN_KEY = "home_new_project_open"
 _DEMO_SUMMARY_KEY = "home_demo_summary"
+
+
+def _render_dashboard_header(current: object | None, project_count: int) -> None:
+    project_name = escape(getattr(current, "name", "No project selected"))
+    client = escape(getattr(current, "client", None) or "Local project")
+    package = escape(getattr(current, "package_code", None) or "HVAC package")
+    timestamp = fmt_datetime_au(datetime.now(UTC))
+    st.markdown(
+        f"""
+        <section class="ds-home-hero">
+            <div>
+                <div class="ds-home-kicker">DocSync command center</div>
+                <h1>Home / Dashboard</h1>
+                <div class="ds-home-hero-copy">
+                    One screen for document control, project risk, recent audit
+                    activity, and draft-only local AI support. Built for fast
+                    scanning during site coordination and capstone demos.
+                </div>
+            </div>
+            <aside class="ds-home-hero-meta">
+                <div class="ds-home-meta-label">Current project</div>
+                <div class="ds-home-meta-value">{project_name}</div>
+                <div class="ds-home-meta-label">Context</div>
+                <div class="ds-home-meta-value">{client} · {package}</div>
+                <div class="ds-home-meta-label">Projects tracked</div>
+                <div class="ds-home-meta-value">{project_count}</div>
+                <div class="ds-home-meta-label">Data as of</div>
+                <div class="ds-home-meta-value">{timestamp}</div>
+            </aside>
+        </section>
+        """,
+        unsafe_allow_html=True,
+    )
 
 
 def _render_new_project_form() -> None:
@@ -64,7 +99,7 @@ def _render_new_project_form() -> None:
                 req, actor=config.settings.default_actor
             )
         except AppError as exc:
-            st.error(f"{exc.code}: {exc.message}")
+            st.error(exc.message)
             return
         except Exception as exc:  # noqa: BLE001
             st.error(f"Unexpected error: {exc}")
@@ -77,11 +112,20 @@ def _render_new_project_form() -> None:
 
 
 def _render_empty_state() -> None:
-    st.info(
-        "No projects yet. **Create your first project to get started.**",
-        icon="📁",
+    st.markdown(
+        """
+        <div class="ds-empty-command">
+            <h3 style="margin-top:0">Create your first project to get started</h3>
+            <p style="margin-bottom:.85rem;color:#637184">
+                Add a project folder, then load demo data or begin registering
+                documents. The command center will light up as audit events,
+                document revisions, RFIs, defects, and actions are created.
+            </p>
+        </div>
+        """,
+        unsafe_allow_html=True,
     )
-    if st.button("➕ Create your first project", type="primary", key="home_cta_create"):
+    if st.button("Create your first project", type="primary", key="home_cta_create"):
         st.session_state[_FORM_OPEN_KEY] = True
         st.rerun()
 
@@ -102,18 +146,29 @@ def _render_quick_actions() -> None:
     if summary:
         st.success(f"Demo data loaded: {_demo_summary_text(summary)}")
 
-    st.subheader("Quick actions")
-    col_demo, _ = st.columns([1, 3])
+    st.markdown(
+        """
+        <div class="ds-section-title">
+            <h3>Command actions</h3>
+            <span class="ds-motion-note">Success toast slides in after seeding</span>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+    col_demo, col_note = st.columns([1, 3])
     if not col_demo.button(
         "Load demo data", key="home_load_demo_btn", use_container_width=True
     ):
+        col_note.caption(
+            "Seeds the walkthrough dataset without overwriting existing project data."
+        )
         return
 
     try:
         with st.spinner("Loading demo data..."):
             result = demo_service.seed_demo(actor=config.settings.default_actor)
     except AppError as exc:
-        st.error(f"{exc.code}: {exc.message}")
+        st.error(exc.message)
         return
     except Exception as exc:  # noqa: BLE001
         st.error(f"Unexpected error: {exc}")
@@ -125,17 +180,17 @@ def _render_quick_actions() -> None:
     st.rerun()
 
 
-def _render_kpis(project_id: str) -> None:
-    # Documents + Superseded are live once register ships. Mismatches / missing
-    # pack items stay at 0 until tag and commissioning modules ship.
-    # AI assists is a lifetime count of `ai_assist` audit rows for this
-    # project — surfaces how often the local AI helper has been used so the
-    # capstone evaluation can point to concrete usage evidence.
+def _collect_home_metrics(project_id: str) -> dict:
     all_docs = register_service.list_documents(
         project_id, DocumentFilters(limit=500)
     )
-    superseded = register_service.list_documents(
-        project_id, DocumentFilters(status=DocStatus.SUPERSEDED, limit=500)
+    open_rfis = rfi_service.list(project_id)
+    open_rfis_count = sum(1 for r in open_rfis if r["status"] != "Closed")
+    all_defects = defect_service.list(project_id)
+    open_defects_count = sum(1 for d in all_defects if d["status"] != "Closed")
+    all_actions = action_service.list(project_id)
+    open_actions_count = sum(
+        1 for a in all_actions if a["status"] not in ("Done", "Cancelled")
     )
     ai_assists = audit_service.list_events(
         project_id=project_id, event_types=["ai_assist"], limit=2000
@@ -146,16 +201,46 @@ def _render_kpis(project_id: str) -> None:
         for event in ai_assists
         if event.occurred_at.astimezone(UTC) >= recent_cutoff
     )
+    recent_events = audit_service.list_events(project_id=project_id, limit=10)
+    return {
+        "documents": len(all_docs),
+        "open_rfis": open_rfis_count,
+        "open_defects": open_defects_count,
+        "open_actions": open_actions_count,
+        "ai_assists": len(ai_assists),
+        "ai_assists_last_30": ai_assists_last_30,
+        "recent_events": recent_events,
+    }
+
+
+def _render_kpis(metrics: dict) -> None:
+    st.markdown(
+        """
+        <div class="ds-section-title">
+            <h3>Project pulse</h3>
+            <span class="ds-motion-note">KPI tiles reveal current control risk</span>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
     col1, col2, col3 = st.columns(3)
-    col1.metric("Documents", len(all_docs))
-    col2.metric("Superseded", len(superseded))
-    col3.metric("Unresolved mismatches", 0)
+    col1.metric("Documents", metrics["documents"], help="Registered documents")
+    col2.metric("Open RFIs", metrics["open_rfis"], help="RFIs not yet closed")
+    col3.metric(
+        "Open Defects",
+        metrics["open_defects"],
+        help="Defects not yet closed",
+    )
     col4, col5 = st.columns(2)
-    col4.metric("Missing pack items", 0)
+    col4.metric(
+        "Open Actions",
+        metrics["open_actions"],
+        help="Action items not Done or Cancelled",
+    )
     col5.metric(
         "AI assists",
-        len(ai_assists),
-        delta=f"+{ai_assists_last_30} in last 30 days",
+        metrics["ai_assists"],
+        delta=f"+{metrics['ai_assists_last_30']} in last 30 days",
         help=(
             "Lifetime count of `ai_assist` audit events for this project. "
             "The delta counts successful local-AI drafts in the last 30 days. "
@@ -164,9 +249,16 @@ def _render_kpis(project_id: str) -> None:
     )
 
 
-def _render_recent_activity(project_id: str) -> None:
-    st.subheader("Recent activity")
-    events = audit_service.list_events(project_id=project_id, limit=10)
+def _render_recent_activity(events: list) -> None:
+    st.markdown(
+        """
+        <div class="ds-section-title">
+            <h3>Recent activity</h3>
+            <span class="ds-motion-note">Rows highlight on hover</span>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
     if not events:
         st.caption("No activity yet.")
         return
@@ -180,6 +272,71 @@ def _render_recent_activity(project_id: str) -> None:
         for e in events
     ]
     st.dataframe(rows, use_container_width=True, hide_index=True)
+
+
+def _render_health_card(metrics: dict) -> None:
+    open_items = (
+        metrics["open_rfis"]
+        + metrics["open_defects"]
+        + metrics["open_actions"]
+    )
+    score = max(42, min(96, 88 - (open_items * 4) + min(metrics["documents"], 8)))
+    rating = "Good" if score >= 75 else "Watch"
+    st.markdown(
+        f"""
+        <section class="ds-health-card">
+            <div class="ds-section-title" style="margin-top:0">
+                <h3>AI project health</h3>
+                <span class="ds-badge" style="background:#DCF3E5;color:#246B43">
+                    Draft
+                </span>
+            </div>
+            <div class="ds-health-top">
+                <div class="ds-health-ring">
+                    <div class="ds-health-ring-inner">
+                        {score}
+                        <span>{rating}</span>
+                    </div>
+                </div>
+                <div>
+                    <strong>Control snapshot</strong>
+                    <p style="margin:.25rem 0 0;color:#637184;line-height:1.42">
+                        Live project signals summarised for stand-ups and
+                        reviewer walkthroughs. The AI panel below remains
+                        draft-only.
+                    </p>
+                </div>
+            </div>
+            <div class="ds-health-list">
+                <div class="ds-health-item">
+                    <strong>Documents registered</strong>
+                    <span>{metrics["documents"]}</span>
+                </div>
+                <div class="ds-health-item">
+                    <strong>Open RFIs</strong>
+                    <span>{metrics["open_rfis"]}</span>
+                </div>
+                <div class="ds-health-item">
+                    <strong>Open defects</strong>
+                    <span>{metrics["open_defects"]}</span>
+                </div>
+                <div class="ds-health-item">
+                    <strong>Open actions</strong>
+                    <span>{metrics["open_actions"]}</span>
+                </div>
+                <div class="ds-health-item">
+                    <strong>AI assists logged</strong>
+                    <span>{metrics["ai_assists"]}</span>
+                </div>
+                <div class="ds-health-item">
+                    <strong>Recent audit events</strong>
+                    <span>{len(metrics["recent_events"])}</span>
+                </div>
+            </div>
+        </section>
+        """,
+        unsafe_allow_html=True,
+    )
 
 
 def _summarise_event(event_type: str, payload: dict) -> str:
@@ -198,29 +355,25 @@ def _summarise_event(event_type: str, payload: dict) -> str:
 
 
 def render() -> None:
-    st.header("Home / Dashboard")
-
     projects = project_service.list_projects()
+    selected = st.session_state.get("sel_project_id")
+    current = None
+    if projects:
+        selected = selected or projects[0].project_id
+        current = next((p for p in projects if p.project_id == selected), projects[0])
+        selected = current.project_id
 
-    # Top bar: current project + New Project button.
-    top_left, top_right = st.columns([3, 1])
-    with top_left:
-        if projects:
-            selected = st.session_state.get("sel_project_id") or projects[0].project_id
-            current = next((p for p in projects if p.project_id == selected), projects[0])
-            st.caption("Current project")
-            st.markdown(f"**{current.name}**")
-    with top_right:
+    _render_dashboard_header(current, len(projects))
+
+    action_left, action_right = st.columns([4, 1])
+    with action_left:
+        _render_quick_actions()
+    with action_right:
         if projects and st.button(
-            "➕ New project", key="home_new_project_btn", use_container_width=True
+            "New project", key="home_new_project_btn", use_container_width=True
         ):
             st.session_state[_FORM_OPEN_KEY] = True
             st.rerun()
-
-    st.divider()
-
-    _render_quick_actions()
-    st.divider()
 
     if st.session_state.get(_FORM_OPEN_KEY):
         _render_new_project_form()
@@ -230,23 +383,28 @@ def render() -> None:
         _render_empty_state()
         return
 
-    selected = st.session_state.get("sel_project_id") or projects[0].project_id
-    _render_kpis(selected)
-    st.divider()
-    _ai.render_ai_draft(
-        project_id=selected,
-        task=ai_workflow_service.AiWorkflowTask.PROJECT_HEALTH_SUMMARY,
-        # Lazy builder — the snapshot hits ~6 services, only pay that cost
-        # when the user actually presses Generate.
-        context_builder=lambda: ai_workflow_service.build_project_snapshot(selected),
-        key=f"ai_home_health_{selected}",
-        title="AI: project health summary",
-        output_label="Editable project health draft",
-        helper_text=(
-            "Reads the live project snapshot and drafts a status summary you "
-            "can paste into a stand-up note or weekly report."
-        ),
-        height=260,
-    )
-    st.divider()
-    _render_recent_activity(selected)
+    metrics = _collect_home_metrics(selected)
+    _render_kpis(metrics)
+
+    activity_col, health_col = st.columns([1.45, 1])
+    with activity_col:
+        _render_recent_activity(metrics["recent_events"])
+    with health_col:
+        _render_health_card(metrics)
+        _ai.render_ai_draft(
+            project_id=selected,
+            task=ai_workflow_service.AiWorkflowTask.PROJECT_HEALTH_SUMMARY,
+            # Lazy builder — the snapshot hits ~6 services, only pay that cost
+            # when the user actually presses Generate.
+            context_builder=lambda: ai_workflow_service.build_project_snapshot(
+                selected
+            ),
+            key=f"ai_home_health_{selected}",
+            title="AI: project health summary",
+            output_label="Editable project health draft",
+            helper_text=(
+                "Reads the live project snapshot and drafts a status summary you "
+                "can paste into a stand-up note or weekly report."
+            ),
+            height=260,
+        )

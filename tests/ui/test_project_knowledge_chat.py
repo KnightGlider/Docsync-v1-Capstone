@@ -48,5 +48,5 @@ def test_project_knowledge_chat_renders_when_ollama_unavailable(
     assert any(
         "Ask a project question" == node.label for node in app.text_area
     )
-    assert any(button.label == "Search evidence" for button in app.button)
-    assert any(button.label.startswith("Ask ") for button in app.button)
+    assert any(button.label == "Search" for button in app.button)
+    assert any(button.label == "Ask AI" for button in app.button)

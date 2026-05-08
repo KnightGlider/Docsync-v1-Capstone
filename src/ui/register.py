@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable, Mapping
+from html import escape
 from typing import Any
 
 import streamlit as st
@@ -35,6 +36,29 @@ _PRIORITY_FILTERS = ["(any)", "Unranked", *_PRIORITY_OPTIONS]
 _DRAWING_REF_RE = re.compile(r"\b[A-Z]{1,4}-\d{2,5}\b")
 
 
+def _render_page_header() -> None:
+    st.markdown(
+        """
+        <section class="ds-page-head">
+            <div>
+                <div class="ds-page-kicker">Document control</div>
+                <h1>Document Register</h1>
+                <div class="ds-page-copy">
+                    Upload, classify, inspect, and govern HVAC project documents
+                    from one compact register. Human review stays in control;
+                    local AI only drafts analysis and handoff text.
+                </div>
+            </div>
+            <aside class="ds-page-meta">
+                <div class="ds-doc-meta-label">Workflow</div>
+                <div class="ds-doc-meta-value">Upload → Review → Analyse → Supersede</div>
+            </aside>
+        </section>
+        """,
+        unsafe_allow_html=True,
+    )
+
+
 def _require_project() -> str | None:
     pid = st.session_state.get("sel_project_id")
     if not pid:
@@ -44,22 +68,32 @@ def _require_project() -> str | None:
 
 
 def _render_upload(project_id: str) -> None:
-    with st.expander("⬆ Register documents", expanded=False):
+    st.markdown(
+        """
+        <div class="ds-register-title-row">
+            <h3>Upload documents</h3>
+            <span class="ds-motion-note">Success toast confirms registration</span>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+    with st.expander("Register documents", expanded=False):
         files = st.file_uploader(
             "Choose one or more files",
             accept_multiple_files=True,
             key="register_uploader",
         )
-        if st.button(
-            "Upload", type="primary", disabled=not files, key="register_upload_btn"
-        ):
+        if st.button("Upload", type="primary", key="register_upload_btn"):
+            if not files:
+                st.warning("Select at least one file before uploading.")
+                return
             payload = [(f.name, f.getvalue()) for f in files]
             try:
                 reads = register_service.upload_documents(
                     project_id, payload, actor=config.settings.default_actor
                 )
             except AppError as exc:
-                st.error(f"{exc.code}: {exc.message}")
+                st.error(exc.message)
                 return
             except Exception as exc:  # noqa: BLE001
                 st.error(f"Unexpected error: {exc}")
@@ -69,6 +103,15 @@ def _render_upload(project_id: str) -> None:
 
 
 def _build_filters() -> DocumentFilters:
+    st.markdown(
+        """
+        <div class="ds-register-title-row">
+            <h3>Filter register</h3>
+            <span class="ds-motion-note">Selected row drives the inspector</span>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
     col_status, col_disc, col_priority, col_search = st.columns([1, 1, 1, 2])
     status_opts = ["(any)"] + [s.value for s in DocStatus]
     status_pick = col_status.selectbox("Status", status_opts, key="reg_f_status")
@@ -99,11 +142,40 @@ def _render_register_table(project_id: str, filters: DocumentFilters) -> None:
     try:
         docs = register_service.list_documents(project_id, filters)
     except AppError as exc:
-        st.error(f"{exc.code}: {exc.message}")
+        st.error(exc.message)
         return
 
+    left_col, right_col = st.columns([1.45, 1])
     if not docs:
-        st.caption("No documents match the current filter.")
+        with left_col:
+            st.markdown(
+                """
+                <div class="ds-register-empty">
+                    <div>
+                        <strong>No documents match the current filter.</strong><br>
+                        Upload drawings or relax the filters to repopulate the
+                        register table.
+                    </div>
+                </div>
+                """,
+                unsafe_allow_html=True,
+            )
+        with right_col:
+            st.markdown(
+                """
+                <section class="ds-doc-inspector">
+                    <div class="ds-doc-title">
+                        <h3>Document inspector</h3>
+                    </div>
+                    <div class="ds-doc-preview"></div>
+                    <p style="color:#637184;margin-bottom:0">
+                        Select a document to review metadata, status history,
+                        supersede controls, and AI document analysis.
+                    </p>
+                </section>
+                """,
+                unsafe_allow_html=True,
+            )
         return
 
     rows = [
@@ -121,34 +193,80 @@ def _render_register_table(project_id: str, filters: DocumentFilters) -> None:
         }
         for d in docs
     ]
-    st.dataframe(
-        rows,
-        use_container_width=True,
-        hide_index=True,
-        column_config={"_id": None},
-    )
-
-    # Detail panel — select by document_id
     label_for = {d.document_id: f"{d.filename} ({d.current_rev or '—'})" for d in docs}
-    picked = st.selectbox(
-        "Select a document to edit / supersede",
-        options=["(none)"] + list(label_for.keys()),
-        format_func=lambda k: "(none)" if k == "(none)" else label_for[k],
-        key="reg_selected_doc",
-    )
-    if picked != "(none)":
+    picked = st.session_state.get("reg_selected_doc")
+    if picked not in label_for:
+        picked = docs[0].document_id
+        st.session_state["reg_selected_doc"] = picked
+
+    with left_col:
+        st.dataframe(
+            rows,
+            use_container_width=True,
+            hide_index=True,
+            column_config={"_id": None},
+        )
+
+    with right_col:
+        picked = st.selectbox(
+            "Inspect document",
+            options=list(label_for.keys()),
+            format_func=lambda k: label_for[k],
+            key="reg_selected_doc",
+        )
         chosen = next(d for d in docs if d.document_id == picked)
         _render_detail_panel(project_id, chosen, docs)
 
 
 def _render_detail_panel(project_id: str, doc, all_docs) -> None:
-    st.divider()
-    st.subheader(doc.filename)
     detail_key = f"det_{doc.document_id}"
-    col_a, col_b = st.columns(2)
+    filename = escape(doc.filename)
+    title = escape(doc.title or "Untitled document")
+    rev = escape(doc.current_rev or "—")
+    status = escape(doc.status.value)
+    priority = escape(doc.ai_priority or "Unranked")
+    stored_path = escape(doc.stored_path)
+    st.markdown(
+        f"""
+        <section class="ds-doc-inspector">
+            <div class="ds-doc-title">
+                <div>
+                    <h3>{filename}</h3>
+                    <div class="ds-page-copy" style="font-size:.82rem">{title}</div>
+                </div>
+                <span class="ds-badge" style="background:#EAF1F7;color:#1E466D">Rev {rev}</span>
+            </div>
+            <div class="ds-doc-preview"></div>
+            <div class="ds-doc-meta-grid">
+                <div class="ds-doc-meta">
+                    <div class="ds-doc-meta-label">Status</div>
+                    <div class="ds-doc-meta-value">{status}</div>
+                </div>
+                <div class="ds-doc-meta">
+                    <div class="ds-doc-meta-label">AI priority</div>
+                    <div class="ds-doc-meta-value">{priority}</div>
+                </div>
+                <div class="ds-doc-meta">
+                    <div class="ds-doc-meta-label">Discipline</div>
+                    <div class="ds-doc-meta-value">{escape(doc.discipline or "—")}</div>
+                </div>
+                <div class="ds-doc-meta">
+                    <div class="ds-doc-meta-label">Level</div>
+                    <div class="ds-doc-meta-value">{escape(doc.level or "—")}</div>
+                </div>
+            </div>
+            <div class="ds-doc-meta">
+                <div class="ds-doc-meta-label">Stored path</div>
+                <div class="ds-doc-meta-value">{stored_path}</div>
+            </div>
+        </section>
+        """,
+        unsafe_allow_html=True,
+    )
+    status_badge(doc.status.value, _STATUS_BADGE_KIND.get(doc.status, "info"))
+    st.caption(f"Manual override: {'Yes' if doc.manual_override else 'No'}")
 
-    with col_a:
-        st.caption("Metadata")
+    with st.expander("Metadata / override", expanded=False):
         title = st.text_input("Title", value=doc.title or "", key=f"{detail_key}_title")
         family_id = st.text_input(
             "Family ID", value=doc.family_id or "", key=f"{detail_key}_family"
@@ -188,17 +306,9 @@ def _render_detail_panel(project_id: str, doc, all_docs) -> None:
                 st.success("Saved.")
                 st.rerun()
             except AppError as exc:
-                st.error(f"{exc.code}: {exc.message}")
+                st.error(exc.message)
 
-    with col_b:
-        st.caption("Status & history")
-        status_badge(doc.status.value, _STATUS_BADGE_KIND.get(doc.status, "info"))
-        st.write(f"**Manual override:** {'Yes' if doc.manual_override else 'No'}")
-        st.write(f"**AI priority:** {doc.ai_priority or 'Unranked'}")
-        st.write(f"**Stored path:** `{doc.stored_path}`")
-
-        st.markdown("---")
-        st.caption("Supersede")
+    with st.expander("Status history / supersede", expanded=False):
         siblings = [
             d for d in all_docs
             if d.family_id and d.family_id == doc.family_id and d.document_id != doc.document_id
@@ -234,7 +344,7 @@ def _render_detail_panel(project_id: str, doc, all_docs) -> None:
                         st.session_state[intent_key] = False
                         st.rerun()
                     except AppError as exc:
-                        st.error(f"{exc.code}: {exc.message}")
+                        st.error(exc.message)
             else:
                 if st.button(
                     "Mark as superseded by this…", key=f"{detail_key}_sup_intent"
@@ -246,11 +356,19 @@ def _render_detail_panel(project_id: str, doc, all_docs) -> None:
 
 
 def _render_document_analysis_panel(project_id: str, doc) -> None:
-    st.divider()
     open_key = f"ai_doc_analyse_open_{doc.document_id}"
-    col_title, col_open = st.columns([3, 1])
-    col_title.subheader("AI document analysis")
-    if col_open.button("Analyse", key=f"{open_key}_btn", use_container_width=True):
+    st.markdown(
+        """
+        <div class="ds-register-title-row" style="margin-top:.8rem">
+            <h3>AI analysis</h3>
+            <span class="ds-badge" style="background:#EAF1F7;color:#1E466D">
+                Draft
+            </span>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+    if st.button("Analyse document", key=f"{open_key}_btn", use_container_width=True):
         st.session_state[open_key] = True
     if not st.session_state.get(open_key):
         st.caption(
@@ -382,7 +500,7 @@ def _render_priority_panel(
                 actor=config.settings.default_actor,
             )
         except AppError as exc:
-            st.error(f"{exc.code}: {exc.message}")
+            st.error(exc.message)
             return
         st.success("Document priority updated.")
         st.rerun()
@@ -460,7 +578,7 @@ def _render_json_task_controls(
             result = generate()
             parsed = parser(result.content)
     except AppError as exc:
-        st.error(f"{exc.code}: {exc.message}")
+        st.error(exc.message)
         return
     except Exception as exc:  # noqa: BLE001
         st.error(f"Unexpected local AI error: {exc}")
@@ -531,10 +649,11 @@ def _prefill_action_from_gap(doc, row: Mapping[str, Any]) -> None:
 
 
 def render() -> None:
-    st.header("Document Register")
+    _render_page_header()
     project_id = _require_project()
     if not project_id:
         return
-    _render_upload(project_id)
-    filters = _build_filters()
+    with st.container(border=True):
+        _render_upload(project_id)
+        filters = _build_filters()
     _render_register_table(project_id, filters)

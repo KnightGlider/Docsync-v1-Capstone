@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 from datetime import UTC, date, datetime, timedelta
+from html import escape
 
 import pandas as pd
 import streamlit as st
@@ -66,6 +67,83 @@ _APPROVAL_TYPES = [
 _ROLLBACK_TYPES = [EventType.ROLLBACK.value]
 
 
+def _render_page_header() -> None:
+    st.markdown(
+        """
+        <div class="ds-page-head">
+          <div>
+            <div class="ds-page-kicker">Audit Log</div>
+            <h1>Governance event console</h1>
+            <div class="ds-page-copy">
+              Review the immutable timeline of uploads, approvals, exports,
+              rollback-sensitive actions, and local AI assists with reviewer-ready
+              context kept close to the raw JSON payload.
+            </div>
+          </div>
+          <div class="ds-page-meta">
+            <strong>Read-only ledger</strong><br>
+            <span>Filters, detail inspection, and draft-only AI timeline notes.</span>
+          </div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+
+def _render_panel_title(title: str, detail: str) -> None:
+    st.markdown(
+        f"""
+        <div class="ds-audit-title-row">
+          <div>
+            <h3>{escape(title)}</h3>
+            <span>{escape(detail)}</span>
+          </div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+
+def _render_summary(events) -> None:
+    ai_count = sum(e.event_type == EventType.AI_ASSIST.value for e in events)
+    approval_count = sum(e.event_type in _APPROVAL_TYPES for e in events)
+    rollback_count = sum(e.event_type in _ROLLBACK_TYPES for e in events)
+    actors = {e.actor for e in events if e.actor}
+    latest = fmt_datetime_au(events[0].occurred_at) if events else "No events"
+    st.markdown(
+        f"""
+        <div class="ds-audit-summary">
+          <div class="ds-audit-stat">
+            <span>Filtered events</span>
+            <strong>{len(events)}</strong>
+            <em>Most recent first</em>
+          </div>
+          <div class="ds-audit-stat ai">
+            <span>AI assists</span>
+            <strong>{ai_count}</strong>
+            <em>Draft generations</em>
+          </div>
+          <div class="ds-audit-stat">
+            <span>Approvals / exports</span>
+            <strong>{approval_count}</strong>
+            <em>Governance outputs</em>
+          </div>
+          <div class="ds-audit-stat risk">
+            <span>Rollbacks</span>
+            <strong>{rollback_count}</strong>
+            <em>Snapshot-sensitive</em>
+          </div>
+          <div class="ds-audit-stat">
+            <span>Actors</span>
+            <strong>{len(actors)}</strong>
+            <em>{escape(latest)}</em>
+          </div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+
 def _apply_preset(preset_types: list[str]) -> None:
     """Set the Event type multiselect's session state and rerun.
 
@@ -78,10 +156,9 @@ def _apply_preset(preset_types: list[str]) -> None:
 
 
 def _filters_toolbar() -> dict:
-    st.markdown("### Filters")
-    st.caption(
-        "Quick presets narrow the table to a common review lens. "
-        "Adjust the multiselect below to fine-tune."
+    _render_panel_title(
+        "Audit filters",
+        "Quick presets narrow the table to a common review lens; use the fields below to fine-tune.",
     )
     col_p1, col_p2, col_p3, col_p4 = st.columns(4)
     if col_p1.button(
@@ -139,9 +216,14 @@ def _filters_toolbar() -> dict:
     occurred_before: datetime | None = None
     if use_range:
         date_from = col_from.date_input(
-            "From", value=today - timedelta(days=30), key="audit_f_from"
+            "From",
+            value=today - timedelta(days=30),
+            format="DD/MM/YYYY",
+            key="audit_f_from",
         )
-        date_to = col_to.date_input("To", value=today, key="audit_f_to")
+        date_to = col_to.date_input(
+            "To", value=today, format="DD/MM/YYYY", key="audit_f_to"
+        )
         if date_from > date_to:
             st.error("'From' must be on or before 'To'.")
         else:
@@ -191,13 +273,14 @@ def _ai_context_summary(payload: dict) -> str | None:
 
 def render() -> None:
     st.header("Audit Log")
+    _render_page_header()
     project_id = st.session_state.get("sel_project_id")
     if not project_id:
         st.info("Select or create a project first (Home).", icon="📁")
         return
 
-    filters = _filters_toolbar()
-    st.divider()
+    with st.container(border=True):
+        filters = _filters_toolbar()
 
     events = audit_service.list_events(
         project_id=project_id,
@@ -217,66 +300,87 @@ def render() -> None:
         return
 
     df = _events_to_df(events)
-    st.markdown(f"**{len(events)} event(s)** — most recent first")
-    st.dataframe(
-        df.drop(columns=["_audit_id"]),
-        use_container_width=True,
-        hide_index=True,
-    )
+    _render_summary(events)
 
-    _ai.render_ai_draft(
-        project_id=project_id,
-        task=ai_workflow_service.AiWorkflowTask.AUDIT_TIMELINE_EXPLAINER,
-        context={
-            "filters": filters,
-            "events": [
-                {
-                    "audit_id": e.audit_id,
-                    "event_type": e.event_type,
-                    "actor": e.actor,
-                    "occurred_at": e.occurred_at.isoformat(),
-                    "payload": e.payload,
-                    "correlation_id": e.correlation_id,
-                }
-                for e in events[:50]
-            ],
-        },
-        key=f"ai_audit_timeline_{project_id}",
-        title="AI: audit timeline explainer",
-        output_label="Editable audit explanation draft",
-        helper_text=(
-            "Reads the filtered events above and narrates them for a reviewer "
-            "— useful before signing off a milestone or pre-rollback."
-        ),
-    )
+    with st.container(border=True):
+        _render_panel_title(
+            "Event table",
+            f"{len(events)} event(s), reverse chronological. Select a row by audit ID in the detail inspector below.",
+        )
+        st.dataframe(
+            df.drop(columns=["_audit_id"]),
+            use_container_width=True,
+            hide_index=True,
+        )
+
+    ai_col, detail_col = st.columns([1, 1])
+    with ai_col:
+        with st.container(border=True):
+            _render_panel_title(
+                "AI timeline explainer",
+                "Draft-only reviewer narrative based on the currently filtered events.",
+            )
+            _ai.render_ai_draft(
+                project_id=project_id,
+                task=ai_workflow_service.AiWorkflowTask.AUDIT_TIMELINE_EXPLAINER,
+                context={
+                    "filters": filters,
+                    "events": [
+                        {
+                            "audit_id": e.audit_id,
+                            "event_type": e.event_type,
+                            "actor": e.actor,
+                            "occurred_at": e.occurred_at.isoformat(),
+                            "payload": e.payload,
+                            "correlation_id": e.correlation_id,
+                        }
+                        for e in events[:50]
+                    ],
+                },
+                key=f"ai_audit_timeline_{project_id}",
+                title="AI: audit timeline explainer",
+                output_label="Editable audit explanation draft",
+                helper_text=(
+                    "Reads the filtered events above and narrates them for a reviewer "
+                    "— useful before signing off a milestone or pre-rollback."
+                ),
+            )
 
     # Detail expander — pick by audit_id.
-    st.markdown("### Event detail")
-    options = {
-        e.audit_id: f"{fmt_datetime_au(e.occurred_at)} · "
-        f"{e.event_type} · {e.actor}"
-        for e in events
-    }
-    selected = st.selectbox(
-        "Pick an event to inspect its payload",
-        options=list(options.keys()),
-        format_func=lambda k: options[k],
-        key="audit_detail_pick",
-    )
-    chosen = next(e for e in events if e.audit_id == selected)
-    with st.expander("Payload (JSON)", expanded=True):
-        if chosen.event_type == EventType.AI_ASSIST.value:
-            summary = _ai_context_summary(chosen.payload)
-            if summary:
-                st.info(summary)
-        st.code(json.dumps(chosen.payload, indent=2, default=str), language="json")
-        st.caption(
-            f"audit_id `{chosen.audit_id}` · "
-            f"correlation `{chosen.correlation_id or '—'}`"
-        )
-        if chosen.event_type == EventType.ROLLBACK.value:
-            st.caption(
-                "Rollback events restore the most recent snapshot. "
-                "The pre-rollback state was preserved as a new snapshot in "
-                "the same `snapshots/` folder so the operation is reversible."
+    with detail_col:
+        with st.container(border=True):
+            _render_panel_title(
+                "Event detail",
+                "Inspect the selected event payload, correlation ID, and AI context metadata.",
             )
+            options = {
+                e.audit_id: f"{fmt_datetime_au(e.occurred_at)} · "
+                f"{e.event_type} · {e.actor}"
+                for e in events
+            }
+            selected = st.selectbox(
+                "Pick an event to inspect its payload",
+                options=list(options.keys()),
+                format_func=lambda k: options[k],
+                key="audit_detail_pick",
+            )
+            chosen = next(e for e in events if e.audit_id == selected)
+            with st.expander("Payload (JSON)", expanded=True):
+                if chosen.event_type == EventType.AI_ASSIST.value:
+                    summary = _ai_context_summary(chosen.payload)
+                    if summary:
+                        st.info(summary)
+                st.code(
+                    json.dumps(chosen.payload, indent=2, default=str),
+                    language="json",
+                )
+                st.caption(
+                    f"audit_id `{chosen.audit_id}` · "
+                    f"correlation `{chosen.correlation_id or '—'}`"
+                )
+                if chosen.event_type == EventType.ROLLBACK.value:
+                    st.caption(
+                        "Rollback events restore the most recent snapshot. "
+                        "The pre-rollback state was preserved as a new snapshot in "
+                        "the same `snapshots/` folder so the operation is reversible."
+                    )

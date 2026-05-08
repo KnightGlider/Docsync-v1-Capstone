@@ -15,6 +15,7 @@ from __future__ import annotations
 import csv
 import io
 from datetime import date
+from html import escape
 from pathlib import Path
 from typing import Any
 
@@ -54,6 +55,69 @@ def _require_project() -> str | None:
         st.info("Select or create a project first (Home).", icon="📁")
         return None
     return pid
+
+
+def _render_page_header() -> None:
+    st.markdown(
+        """
+        <div class="ds-page-head">
+          <div>
+            <div class="ds-page-kicker">Equipment Schedule</div>
+            <h1>Equipment tag command board</h1>
+            <div class="ds-page-copy">
+              Maintain HVAC equipment tags, normalize supplier schedules, and
+              inspect linked RFIs and defects without leaving the schedule view.
+            </div>
+          </div>
+          <div class="ds-page-meta">
+            <strong>Upsert by tag</strong><br/>
+            CSV import and grid saves update matching tags while preserving the
+            audit trail.
+          </div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+
+def _render_panel_title(title: str, detail: str) -> None:
+    st.markdown(
+        f"""
+        <div class="ds-equip-title-row">
+          <div>
+            <h3>{escape(title)}</h3>
+            <span>{escape(detail)}</span>
+          </div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+
+def _render_summary(current: list[EquipmentItem]) -> None:
+    total_capacity = sum(float(item.capacity_kw or 0) for item in current)
+    refrigerant_assets = sum(1 for item in current if item.refrigerant_type)
+    missing_model = sum(1 for item in current if not item.model)
+    locations = len({item.location for item in current if item.location})
+    stats = [
+        ("Tags", str(len(current)), "in schedule", False),
+        ("Capacity", f"{total_capacity:g} kW", "known load", False),
+        ("Refrigerant", str(refrigerant_assets), "tracked assets", False),
+        ("Missing model", str(missing_model), "needs cleanup", missing_model > 0),
+        ("Locations", str(locations), "site zones", False),
+    ]
+    html = ["<div class='ds-equip-summary'>"]
+    for label, value, detail, is_risk in stats:
+        tone = " risk" if is_risk else ""
+        html.append(
+            f"<div class='ds-equip-stat{tone}'>"
+            f"<span>{escape(label)}</span>"
+            f"<strong>{escape(value)}</strong>"
+            f"<em>{escape(detail)}</em>"
+            "</div>"
+        )
+    html.append("</div>")
+    st.markdown("".join(html), unsafe_allow_html=True)
 
 
 def _date_from_iso(raw: str | None) -> date | None:
@@ -124,8 +188,30 @@ def _csv_export_bytes(items: list[EquipmentItem]) -> bytes:
     return buf.getvalue().encode("utf-8")
 
 
+def _toolbar(current: list[EquipmentItem]) -> None:
+    col_template, col_download, col_note = st.columns([1.15, 1.2, 3])
+    col_template.download_button(
+        "Download template",
+        data=_csv_export_bytes([]),
+        file_name="equipment_schedule_template.csv",
+        mime="text/csv",
+        key="equip_template_dl",
+        use_container_width=True,
+    )
+    col_download.download_button(
+        "Download CSV",
+        data=_csv_export_bytes(current),
+        file_name="equipment_schedule.csv",
+        mime="text/csv",
+        key="equip_dl",
+        disabled=not current,
+        use_container_width=True,
+    )
+    col_note.caption("Required column: `tag`. Header matching is case-insensitive.")
+
+
 def _import_csv_panel(project_id: str) -> None:
-    with st.expander("⬆ Import equipment CSV", expanded=False):
+    with st.expander("Import equipment CSV", expanded=False):
         uploaded = st.file_uploader(
             "Choose a CSV file",
             type=["csv"],
@@ -144,7 +230,7 @@ def _import_csv_panel(project_id: str) -> None:
         try:
             items, info = read_equipment_csv(stash)
         except AppError as exc:
-            st.error(f"{exc.code}: {exc.message}")
+            st.error(exc.message)
             return
         st.success(
             f"Parsed {len(items)} row(s) from {uploaded.name}. "
@@ -156,7 +242,7 @@ def _import_csv_panel(project_id: str) -> None:
                 f"{', '.join(info['unknown_columns'])}"
             )
         if st.button(
-            "✅ Import these rows (upsert by tag)",
+            "Import these rows (upsert by tag)",
             type="primary",
             key="equip_csv_apply",
         ):
@@ -165,9 +251,9 @@ def _import_csv_panel(project_id: str) -> None:
                     project_id, items, actor=config.settings.default_actor
                 )
             except AppError as exc:
-                st.error(f"{exc.code}: {exc.message}")
+                st.error(exc.message)
                 return
-            st.success(f"✅ Imported {touched} row(s).")
+            st.success(f"Imported {touched} row(s).")
             st.session_state.pop("equip_grid_df", None)
             st.rerun()
 
@@ -176,7 +262,11 @@ def _normalisation_panel(project_id: str, current: list[EquipmentItem]) -> None:
     state_key = "equip_ai_normalisation"
     meta_key = f"{state_key}_meta"
 
-    with st.expander("AI: equipment schedule normalisation", expanded=False):
+    _render_panel_title(
+        "AI normalisation",
+        "Map supplier columns to DocSync fields before you edit or import.",
+    )
+    with st.expander("AI: equipment schedule normalisation", expanded=True):
         st.caption(
             "Compares a supplier schedule against the DocSync equipment fields "
             "and current project tags. Advisory only — import/save remains manual."
@@ -232,7 +322,7 @@ def _normalisation_panel(project_id: str, current: list[EquipmentItem]) -> None:
                         actor=config.settings.default_actor,
                     )
             except AppError as exc:
-                st.error(f"{exc.code}: {exc.message}")
+                st.error(exc.message)
                 return
             except Exception as exc:  # noqa: BLE001
                 st.error(f"Unexpected local AI error: {exc}")
@@ -320,6 +410,10 @@ def _render_bullets(label: str, values: list[str]) -> None:
 
 
 def _grid_editor(project_id: str, current: list[EquipmentItem]) -> None:
+    _render_panel_title(
+        f"Equipment rows ({len(current)})",
+        "Editable register with stable tag identity and row hover scan path.",
+    )
     df = st.session_state.get("equip_grid_df")
     if df is None:
         df = _items_to_df(current)
@@ -349,9 +443,12 @@ def _grid_editor(project_id: str, current: list[EquipmentItem]) -> None:
     )
     st.session_state["equip_grid_df"] = edited
 
-    col_save, col_dl, _ = st.columns([2, 2, 6])
+    col_save, note_col = st.columns([1.35, 4])
     if col_save.button(
-        "💾 Save changes (upsert by tag)", type="primary", key="equip_save"
+        "Save changes",
+        type="primary",
+        key="equip_save",
+        use_container_width=True,
     ):
         items = _df_to_items(edited)
         try:
@@ -359,27 +456,21 @@ def _grid_editor(project_id: str, current: list[EquipmentItem]) -> None:
                 project_id, items, actor=config.settings.default_actor
             )
         except AppError as exc:
-            st.error(f"{exc.code}: {exc.message}")
+            st.error(exc.message)
             return
-        st.success(f"✅ Saved {touched} row(s).")
+        st.success(f"Saved {touched} row(s).")
         st.session_state.pop("equip_grid_df", None)
         st.rerun()
-
-    col_dl.download_button(
-        "⬇ Download CSV",
-        data=_csv_export_bytes(current),
-        file_name="equipment_schedule.csv",
-        mime="text/csv",
-        key="equip_dl",
-        disabled=not current,
-    )
+    note_col.caption("Save writes reviewed grid rows only; AI output is advisory.")
 
 
 def _linked_records_panel(project_id: str, current: list[EquipmentItem]) -> None:
     if not current:
         return
-    st.divider()
-    st.markdown("### Linked records")
+    _render_panel_title(
+        "Linked records",
+        "RFIs and defects connected to the selected equipment tag.",
+    )
     tag = st.selectbox(
         "Equipment tag",
         options=[item.tag for item in current],
@@ -395,7 +486,7 @@ def _linked_records_panel(project_id: str, current: list[EquipmentItem]) -> None
             if d.get("equipment_tag") == tag
         ]
     except AppError as exc:
-        st.error(f"{exc.code}: {exc.message}")
+        st.error(exc.message)
         return
 
     col_rfi, col_defect = st.columns(2)
@@ -439,6 +530,7 @@ def _linked_records_panel(project_id: str, current: list[EquipmentItem]) -> None
 
 def render() -> None:
     st.header("Equipment Schedule")
+    _render_page_header()
     project_id = _require_project()
     if not project_id:
         return
@@ -446,18 +538,38 @@ def render() -> None:
     try:
         current = equipment_service.list_equipment(project_id)
     except AppError as exc:
-        st.error(f"{exc.code}: {exc.message}")
+        st.error(exc.message)
         return
 
-    _import_csv_panel(project_id)
-    _normalisation_panel(project_id, current)
-    st.divider()
-
-    st.markdown(f"### Equipment rows ({len(current)})")
-    if not current and st.session_state.get("equip_grid_df") is None:
-        st.caption(
-            "No equipment yet. Import a CSV above or add rows in the table "
-            "below — every row needs a unique tag."
+    with st.container(border=True):
+        _render_panel_title(
+            "Schedule controls",
+            "Import, export, then review and save the editable schedule.",
         )
-    _grid_editor(project_id, current)
-    _linked_records_panel(project_id, current)
+        _toolbar(current)
+        _import_csv_panel(project_id)
+
+    _render_summary(current)
+
+    grid_col, ai_col = st.columns([1.55, 1])
+    with grid_col:
+        with st.container(border=True):
+            _grid_editor(project_id, current)
+    with ai_col:
+        with st.container(border=True):
+            _normalisation_panel(project_id, current)
+
+    if not current and st.session_state.get("equip_grid_df") is None:
+        st.markdown(
+            """
+            <div class="ds-empty-command">
+              <strong>No equipment rows yet.</strong><br/>
+              Import a CSV above or add rows in the grid. Every row needs a
+              unique tag before it can be saved.
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+    if current:
+        with st.container(border=True):
+            _linked_records_panel(project_id, current)

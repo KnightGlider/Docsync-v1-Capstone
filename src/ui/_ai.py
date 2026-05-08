@@ -143,7 +143,7 @@ def render_ai_draft(
                         user_instruction=user_instruction,
                     )
             except AppError as exc:
-                st.error(f"{exc.code}: {exc.message}")
+                st.error(exc.message)
                 return None
             except Exception as exc:  # noqa: BLE001
                 st.error(f"Unexpected local AI error: {exc}")

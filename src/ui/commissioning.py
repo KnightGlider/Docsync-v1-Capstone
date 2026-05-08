@@ -13,6 +13,7 @@ discarded after a successful build.
 from __future__ import annotations
 
 from datetime import date
+from html import escape
 from pathlib import Path
 
 import streamlit as st
@@ -33,6 +34,46 @@ _TEMPLATE_DIR = Path(config.settings.data_dir) / "templates" / "commissioning"
 _REFRIG_TYPES = ("R32", "R410A", "R134a", "R290", "R744 (CO₂)", "Other")
 
 
+def _render_page_header() -> None:
+    st.markdown(
+        """
+        <section class="ds-page-head">
+            <div>
+                <div class="ds-page-kicker">Handover readiness</div>
+                <h1>Commissioning Pack Builder</h1>
+                <div class="ds-page-copy">
+                    Build a scoped commissioning pack from checklist evidence,
+                    registered documents, browsed attachments, and optional ARC
+                    refrigerant records. Missing items stay visible before export.
+                </div>
+            </div>
+            <aside class="ds-page-meta">
+                <div class="ds-doc-meta-label">Workflow</div>
+                <div class="ds-doc-meta-value">Scope → Checklist → ARC → Generate</div>
+            </aside>
+        </section>
+        """,
+        unsafe_allow_html=True,
+    )
+
+
+def _render_stepper(has_template: bool, attachment_count: int, has_result: bool) -> None:
+    steps = [
+        (1, "Select scope", "done" if has_template else "active"),
+        (2, "Checklist", "done" if attachment_count else ("active" if has_template else "")),
+        (3, "Attachments", "done" if attachment_count else ""),
+        (4, "Generate", "done" if has_result else ("active" if attachment_count else "")),
+    ]
+    html = ["<div class='ds-stepper'>"]
+    for idx, label, state in steps:
+        html.append(
+            f"<div class='ds-step {state}'><div class='ds-step-index'>{idx}</div>"
+            f"<div class='ds-step-label'>{escape(label)}</div></div>"
+        )
+    html.append("</div>")
+    st.markdown("".join(html), unsafe_allow_html=True)
+
+
 def _require_project() -> str | None:
     pid = st.session_state.get("sel_project_id")
     if not pid:
@@ -48,7 +89,15 @@ def _list_templates() -> list[Path]:
 
 
 def _step_one_scope() -> tuple[str, str | None]:
-    st.markdown("### Step 1 — Scope")
+    st.markdown(
+        """
+        <div class="ds-register-title-row">
+            <h3>Scope</h3>
+            <span class="ds-motion-note">Step transition glow on selection</span>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
     col_area, col_tpl = st.columns([2, 3])
     area = col_area.text_input(
         "Area / system",
@@ -74,11 +123,21 @@ def _step_one_scope() -> tuple[str, str | None]:
 
 
 def _step_two_checklist(project_id: str, template_path: str) -> None:
-    st.markdown("### Step 2 — Checklist")
+    st.markdown(
+        """
+        <div class="ds-register-title-row">
+            <h3>Checklist</h3>
+            <span class="ds-badge" style="background:#FFF1D2;color:#90610C">
+                Missing items stay visible
+            </span>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
     try:
         items = read_checklist(template_path)
     except AppError as exc:
-        st.error(f"{exc.code}: {exc.message}")
+        st.error(exc.message)
         return
 
     register_docs = register_service.list_documents(
@@ -89,14 +148,39 @@ def _step_two_checklist(project_id: str, template_path: str) -> None:
     attachments_state: dict[str, dict] = st.session_state.setdefault(
         "comm_attachments", {}
     )
+    required_count = sum(1 for item in items if item.required)
+    attached_count = sum(1 for item in items if item.item in attachments_state)
+    missing_count = sum(
+        1 for item in items if item.required and item.item not in attachments_state
+    )
+    st.markdown(
+        f"""
+        <div class="ds-tag-summary">
+            <div class="ds-tag-stat"><span>Total items</span><strong>{len(items)}</strong></div>
+            <div class="ds-tag-stat"><span>Required</span><strong>{required_count}</strong></div>
+            <div class="ds-tag-stat"><span>Attached</span><strong>{attached_count}</strong></div>
+            <div class="ds-tag-stat"><span>Missing</span><strong>{missing_count}</strong></div>
+            <div class="ds-tag-stat"><span>Register docs</span><strong>{len(register_docs)}</strong></div>
+            <div class="ds-tag-stat"><span>Template</span><strong>Active</strong></div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
 
     for item in items:
         with st.container(border=True):
             badge = "Required" if item.required else "Optional"
+            kind = (
+                "critical"
+                if item.required and item.item not in attachments_state
+                else "success" if item.item in attachments_state else "muted"
+            )
             st.markdown(
                 f"**{item.item}** &middot; "
-                f"<span style='color:#556677;font-size:12px'>"
-                f"{item.category} &middot; {badge}</span>",
+                f"<span class='ds-badge' style='background:"
+                f"{'#FBE1DC' if kind == 'critical' else '#DCF3E5' if kind == 'success' else '#E8ECEF'};"
+                f"color:{'#9B2D20' if kind == 'critical' else '#246B43' if kind == 'success' else '#50606E'}'>"
+                f"{item.category} · {badge}</span>",
                 unsafe_allow_html=True,
             )
             if item.notes:
@@ -158,13 +242,23 @@ def _step_two_checklist(project_id: str, template_path: str) -> None:
                     if cur["source"] == "register"
                     else Path(cur["path"]).name
                 )
-                st.success(f"✅ Attached: {label}")
+                st.success(f"Attached: {label}")
             elif item.required:
-                st.warning("🏷️ MISSING — required item has no attachment.")
+                st.warning("MISSING — required item has no attachment.")
 
 
 def _step_three_refrigerant() -> RefrigerantRecord | None:
-    st.markdown("### Step 3 — ARC refrigerant record (optional)")
+    st.markdown(
+        """
+        <div class="ds-register-title-row">
+            <h3>ARC refrigerant record</h3>
+            <span class="ds-badge" style="background:#E8ECEF;color:#50606E">
+                Optional
+            </span>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
     with st.expander("Capture ARC refrigerant record", expanded=False):
         col_a, col_b = st.columns(2)
         rtype = col_a.selectbox(
@@ -184,7 +278,10 @@ def _step_three_refrigerant() -> RefrigerantRecord | None:
         )
         tech = col_d.text_input("Technician name", key="comm_tech_name")
         rdate = st.date_input(
-            "Record date", value=date.today(), key="comm_rdate"
+            "Record date",
+            value=date.today(),
+            format="DD/MM/YYYY",
+            key="comm_rdate",
         )
 
         capture = st.checkbox(
@@ -215,7 +312,17 @@ def _step_four_generate(
     template_path: str,
     refrigerant: RefrigerantRecord | None,
 ) -> None:
-    st.markdown("### Step 4 — Generate")
+    st.markdown(
+        """
+        <div class="ds-register-title-row">
+            <h3>Generate pack</h3>
+            <span class="ds-badge" style="background:#DCF3E5;color:#246B43">
+                Human-triggered
+            </span>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
     merge = st.checkbox(
         "Merge attached PDFs into merged.pdf",
         value=True,
@@ -258,7 +365,7 @@ def _step_four_generate(
                 actor=config.settings.default_actor,
             )
         except AppError as exc:
-            st.error(f"{exc.code}: {exc.message}")
+            st.error(exc.message)
             return
         except Exception as exc:  # noqa: BLE001
             st.error(f"Unexpected error: {exc}")
@@ -311,19 +418,23 @@ def _step_four_generate(
 
 
 def render() -> None:
-    st.header("Commissioning Pack Builder")
+    _render_page_header()
     project_id = _require_project()
     if not project_id:
         return
     if st.session_state.get("comm_last_project_id") != project_id:
         st.session_state.pop("comm_attachments", None)
         st.session_state["comm_last_project_id"] = project_id
-    area, template_path = _step_one_scope()
+    with st.container(border=True):
+        area, template_path = _step_one_scope()
+    attachment_count = len(st.session_state.get("comm_attachments", {}))
+    has_result = bool(st.session_state.get(f"comm_last_result_{project_id}"))
+    _render_stepper(template_path is not None, attachment_count, has_result)
     if not template_path:
         return
-    st.divider()
-    _step_two_checklist(project_id, template_path)
-    st.divider()
-    refrigerant = _step_three_refrigerant()
-    st.divider()
-    _step_four_generate(project_id, area, template_path, refrigerant)
+    checklist_col, action_col = st.columns([1.45, 1])
+    with checklist_col:
+        _step_two_checklist(project_id, template_path)
+    with action_col:
+        refrigerant = _step_three_refrigerant()
+        _step_four_generate(project_id, area, template_path, refrigerant)

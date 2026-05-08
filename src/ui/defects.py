@@ -5,6 +5,7 @@ from __future__ import annotations
 import csv
 import io
 from datetime import date
+from html import escape
 from pathlib import Path
 
 import pandas as pd
@@ -42,6 +43,73 @@ def _require_project() -> str | None:
     return pid
 
 
+def _render_page_header() -> None:
+    st.markdown(
+        """
+        <div class="ds-page-head">
+          <div>
+            <div class="ds-page-kicker">Defects</div>
+            <h1>Punch-list control board</h1>
+            <div class="ds-page-copy">
+              Capture site defects, track severity and close targets, attach
+              evidence, and draft resolution notes without bypassing review.
+            </div>
+          </div>
+          <div class="ds-page-meta">
+            <strong>Evidence first</strong><br/>
+            Photos stay managed in the project folder; close actions remain
+            explicit and auditable.
+          </div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+
+def _render_panel_title(title: str, detail: str) -> None:
+    st.markdown(
+        f"""
+        <div class="ds-defect-title-row">
+          <div>
+            <h3>{escape(title)}</h3>
+            <span>{escape(detail)}</span>
+          </div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+
+def _render_summary(all_rows: list[dict], open_rows: list[dict], closed_rows: list[dict]) -> None:
+    high_or_critical = sum(
+        1
+        for row in open_rows
+        if row["severity"] in {DefectSeverity.HIGH.value, DefectSeverity.CRITICAL.value}
+    )
+    with_photos = sum(1 for row in all_rows if row.get("photo_path"))
+    linked = sum(1 for row in all_rows if row.get("equipment_tag"))
+    stats = [
+        ("Total", str(len(all_rows)), "defect(s)", False),
+        ("Open", str(len(open_rows)), "active items", bool(open_rows)),
+        ("High/Critical", str(high_or_critical), "priority defects", high_or_critical > 0),
+        ("Closed", str(len(closed_rows)), "resolved", False),
+        ("Photos", str(with_photos), "evidence files", False),
+        ("Linked", str(linked), "equipment refs", False),
+    ]
+    html = ["<div class='ds-defect-summary'>"]
+    for label, value, detail, is_risk in stats:
+        tone = " risk" if is_risk else ""
+        html.append(
+            f"<div class='ds-defect-stat{tone}'>"
+            f"<span>{escape(label)}</span>"
+            f"<strong>{escape(value)}</strong>"
+            f"<em>{escape(detail)}</em>"
+            "</div>"
+        )
+    html.append("</div>")
+    st.markdown("".join(html), unsafe_allow_html=True)
+
+
 def _date_from_iso(raw: str | None) -> date | None:
     return date.fromisoformat(raw) if raw else None
 
@@ -60,7 +128,11 @@ def _stash_upload(project_id: str, uploaded) -> str | None:
 
 
 def _create_form(project_id: str) -> None:
-    with st.expander("➕ Create defect", expanded=False):
+    with st.expander("Create defect", expanded=False):
+        _render_panel_title(
+            "New defect workspace",
+            "Record the defect, optional photo evidence, and target close date.",
+        )
         with st.form("defect_create_form", clear_on_submit=False):
             col_a, col_b = st.columns(2)
             location = col_a.text_input("Location (optional)")
@@ -75,10 +147,14 @@ def _create_form(project_id: str) -> None:
                 options=[s.value for s in DefectSeverity],
                 index=2,
             )
-            raised_date = col_d.date_input("Raised date", value=date.today())
+            raised_date = col_d.date_input(
+                "Raised date", value=date.today(), format="DD/MM/YYYY"
+            )
             has_target = col_e.checkbox("Set target close date", value=True)
             target_close_date = (
-                col_e.date_input("Target close date", value=date.today())
+                col_e.date_input(
+                    "Target close date", value=date.today(), format="DD/MM/YYYY"
+                )
                 if has_target
                 else None
             )
@@ -107,7 +183,7 @@ def _create_form(project_id: str) -> None:
                 actor=config.settings.default_actor,
             )
         except AppError as exc:
-            st.error(f"{exc.code}: {exc.message}")
+            st.error(exc.message)
             return
         st.success(f"Created defect `{defect_id}`.")
         st.rerun()
@@ -159,7 +235,7 @@ def _csv_export_bytes(rows: list[dict]) -> bytes:
 def _render_status_update(project_id: str, row: dict) -> None:
     if row["status"] == DefectStatus.CLOSED.value:
         return
-    st.markdown("#### Status")
+    _render_panel_title("Status", "Move the defect into active remediation.")
     current = row["status"]
     options = [DefectStatus.OPEN.value, DefectStatus.IN_PROGRESS.value]
     status_pick = st.selectbox(
@@ -180,7 +256,7 @@ def _render_status_update(project_id: str, row: dict) -> None:
                 actor=config.settings.default_actor,
             )
         except AppError as exc:
-            st.error(f"{exc.code}: {exc.message}")
+            st.error(exc.message)
             return
         st.success("Status updated.")
         st.rerun()
@@ -189,10 +265,11 @@ def _render_status_update(project_id: str, row: dict) -> None:
 def _render_close_panel(project_id: str, row: dict) -> None:
     if row["status"] == DefectStatus.CLOSED.value:
         return
-    st.markdown("#### Close defect")
+    _render_panel_title("Close defect", "Capture verified resolution before closing.")
     closed_date = st.date_input(
         "Closed date",
         value=date.today(),
+        format="DD/MM/YYYY",
         key=f"defect_closed_date_{row['defect_id']}",
     )
     notes = st.text_area(
@@ -217,7 +294,7 @@ def _render_close_panel(project_id: str, row: dict) -> None:
                 actor=config.settings.default_actor,
             )
         except AppError as exc:
-            st.error(f"{exc.code}: {exc.message}")
+            st.error(exc.message)
             return
         st.session_state[f"{key_prefix}_intent"] = False
         st.success("Defect closed.")
@@ -252,7 +329,8 @@ def _render_detail(project_id: str, rows: list[dict], key: str) -> None:
         key=f"defect_pick_{key}",
     )
     row = next(r for r in rows if r["defect_id"] == picked)
-    with st.expander("Defect detail", expanded=True):
+    with st.container(border=True):
+        _render_panel_title("Defect detail", "Selected item, evidence, and close workflow.")
         col_a, col_b = st.columns([1, 3])
         with col_a:
             status_badge(row["status"], _STATUS_KIND.get(row["status"], "info"))
@@ -294,34 +372,49 @@ def _render_detail(project_id: str, rows: list[dict], key: str) -> None:
 
 def _render_tab(project_id: str, rows: list[dict], key: str) -> None:
     df = _rows_to_df(rows)
-    if not df.empty:
-        st.dataframe(
-            df.drop(columns=["_id"]),
-            use_container_width=True,
-            hide_index=True,
-        )
-    _render_detail(project_id, rows, key)
+    table_col, detail_col = st.columns([1.45, 1])
+    with table_col:
+        with st.container(border=True):
+            _render_panel_title(
+                "Defect register",
+                "Scan severity, target dates, status, and linked equipment.",
+            )
+            if not df.empty:
+                st.dataframe(
+                    df.drop(columns=["_id"]),
+                    use_container_width=True,
+                    hide_index=True,
+                )
+            else:
+                st.caption("No defects in this view.")
+    with detail_col:
+        _render_detail(project_id, rows, key)
 
 
 def render() -> None:
     st.header("Defects")
+    _render_page_header()
     project_id = _require_project()
     if not project_id:
         return
 
-    _create_form(project_id)
-    st.divider()
+    with st.container(border=True):
+        _create_form(project_id)
 
     try:
         all_rows = defect_service.list(project_id)
     except AppError as exc:
-        st.error(f"{exc.code}: {exc.message}")
+        st.error(exc.message)
         return
+
+    open_rows = [r for r in all_rows if r["status"] != DefectStatus.CLOSED.value]
+    closed_rows = [r for r in all_rows if r["status"] == DefectStatus.CLOSED.value]
+    _render_summary(all_rows, open_rows, closed_rows)
 
     col_count, col_download = st.columns([3, 1])
     col_count.markdown(f"**{len(all_rows)} defect(s)**")
     col_download.download_button(
-        "⬇ Download CSV",
+        "Download CSV",
         data=_csv_export_bytes(all_rows),
         file_name=f"defects_{project_id}_{date.today():%Y%m%d}.csv",
         mime="text/csv",
@@ -329,9 +422,6 @@ def render() -> None:
         use_container_width=True,
         key="defect_download_csv",
     )
-
-    open_rows = [r for r in all_rows if r["status"] != DefectStatus.CLOSED.value]
-    closed_rows = [r for r in all_rows if r["status"] == DefectStatus.CLOSED.value]
 
     tab_open, tab_closed = st.tabs(["Open", "Closed"])
     with tab_open:

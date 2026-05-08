@@ -28,7 +28,7 @@ from src.ui import (
     tags,
     tender,
 )
-from src.ui._components import render_sidebar
+from src.ui._components import render_sidebar, render_theme
 
 log = get_logger(__name__)
 
@@ -60,8 +60,10 @@ def main() -> None:
     init_db()
     apply_migrations()
 
-    render_sidebar()
-    choice = st.sidebar.radio("Navigation", list(PAGES.keys()), key="nav")
+    render_theme()
+    choice = render_sidebar(list(PAGES.keys()))
+    if choice is None:
+        choice = next(iter(PAGES))
     PAGES[choice]()
 
 

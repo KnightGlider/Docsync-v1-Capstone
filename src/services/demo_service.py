@@ -178,6 +178,8 @@ def _procurement_request() -> ProcurementPlanRequest:
 
 
 def _procurement_result_from_event(payload: dict[str, Any]) -> ProcurementPlanResult:
+    if {"items", "cashflow_series", "negative_windows"} <= payload.keys():
+        return ProcurementPlanResult.model_validate(payload)
     return ProcurementPlanResult(
         plan_id=payload.get("plan_id", ""),
         items=[],
@@ -346,7 +348,11 @@ def seed_procurement(
 ) -> ProcurementPlanResult:
     """Run the canonical AT-7 procurement scenario once per project."""
     existing = _latest_audit_event(project_id, EventType.PROCUREMENT_PLAN.value)
-    if existing is not None:
+    if existing is not None and {
+        "items",
+        "cashflow_series",
+        "negative_windows",
+    } <= existing.payload.keys():
         return _procurement_result_from_event(existing.payload)
     return procurement_service.plan(project_id, _procurement_request(), actor=actor)
 

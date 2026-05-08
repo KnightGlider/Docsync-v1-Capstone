@@ -13,6 +13,7 @@ through ``action_service``.
 from __future__ import annotations
 
 from datetime import date
+from html import escape
 
 import pandas as pd
 import streamlit as st
@@ -59,6 +60,71 @@ def _require_project() -> str | None:
     return pid
 
 
+def _render_page_header() -> None:
+    st.markdown(
+        """
+        <div class="ds-page-head">
+          <div>
+            <div class="ds-page-kicker">Action Register</div>
+            <h1>Work item control board</h1>
+            <div class="ds-page-copy">
+              Convert design changes, RFIs, defects, and procurement impacts into
+              owned actions with priority, trade, due date, and source traceability.
+            </div>
+          </div>
+          <div class="ds-page-meta">
+            <strong>Review before save</strong><br/>
+            AI can draft action lists elsewhere, but this register only changes
+            through explicit create and update controls.
+          </div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+
+def _render_panel_title(title: str, detail: str) -> None:
+    st.markdown(
+        f"""
+        <div class="ds-action-title-row">
+          <div>
+            <h3>{escape(title)}</h3>
+            <span>{escape(detail)}</span>
+          </div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+
+def _render_summary(rows: list[dict]) -> None:
+    open_rows = [row for row in rows if row["status"] == ActionStatus.OPEN.value]
+    due_rows = [row for row in rows if row.get("due_date")]
+    critical = sum(1 for row in rows if row["priority"] == ActionPriority.CRITICAL.value)
+    high = sum(1 for row in rows if row["priority"] == ActionPriority.HIGH.value)
+    sourced = sum(1 for row in rows if row.get("source_compare_id") or row.get("source_document_id"))
+    stats = [
+        ("Actions", str(len(rows)), "matching filters", False),
+        ("Open", str(len(open_rows)), "active work", bool(open_rows)),
+        ("Critical", str(critical), "priority", critical > 0),
+        ("High", str(high), "priority", high > 0),
+        ("Due dated", str(len(due_rows)), "scheduled", False),
+        ("Sourced", str(sourced), "traceable", False),
+    ]
+    html = ["<div class='ds-action-summary'>"]
+    for label, value, detail, is_risk in stats:
+        tone = " risk" if is_risk else ""
+        html.append(
+            f"<div class='ds-action-stat{tone}'>"
+            f"<span>{escape(label)}</span>"
+            f"<strong>{escape(value)}</strong>"
+            f"<em>{escape(detail)}</em>"
+            "</div>"
+        )
+    html.append("</div>")
+    st.markdown("".join(html), unsafe_allow_html=True)
+
+
 def _date_from_iso(raw: str | None) -> date | None:
     return date.fromisoformat(raw) if raw else None
 
@@ -69,12 +135,15 @@ def _fmt_raw_date(raw: str | None) -> str:
 
 def _create_form(project_id: str) -> None:
     prefill = st.session_state.get("action_create_prefill") or {}
-    with st.expander("➕ Create action", expanded=bool(prefill)):
+    with st.expander("Create action", expanded=bool(prefill)):
+        _render_panel_title(
+            "New action workspace",
+            "Create reviewed work items with owner, trade, priority, and source context.",
+        )
         if prefill:
             st.info(
                 "Draft fields were copied from document analysis. Review and "
                 "edit before creating the action.",
-                icon="📝",
             )
             if st.button("Clear action draft fields", key="action_prefill_clear"):
                 st.session_state.pop("action_create_prefill", None)
@@ -129,7 +198,7 @@ def _create_form(project_id: str) -> None:
             )
             has_due = col_e.checkbox("Set due date", value=False)
             due_date = (
-                col_e.date_input("Due date", value=date.today())
+                col_e.date_input("Due date", value=date.today(), format="DD/MM/YYYY")
                 if has_due
                 else None
             )
@@ -157,7 +226,7 @@ def _create_form(project_id: str) -> None:
                 actor=config.settings.default_actor,
             )
         except AppError as exc:
-            st.error(f"{exc.code}: {exc.message}")
+            st.error(exc.message)
             return
         st.success(f"Created action `{action_id}`.")
         st.session_state.pop("action_create_prefill", None)
@@ -165,7 +234,10 @@ def _create_form(project_id: str) -> None:
 
 
 def _filters_toolbar() -> dict:
-    st.markdown("### Filters")
+    _render_panel_title(
+        "Filters",
+        "Narrow by status, priority, trade, and assignee without losing the detail panel.",
+    )
     col_status, col_priority, col_trade, col_assignee = st.columns(4)
     status_filter = col_status.selectbox(
         "Status", options=("(any)", *_STATUS_OPTIONS), key="actions_f_status"
@@ -218,7 +290,7 @@ def _rows_to_df(rows: list[dict]) -> pd.DataFrame:
 def _render_detail(project_id: str, rows: list[dict]) -> None:
     if not rows:
         return
-    st.markdown("### Detail")
+    _render_panel_title("Action detail", "Selected item, context, and update controls.")
     options = {row["action_id"]: row["title"] for row in rows}
     selected_id = st.selectbox(
         "Select an action to edit",
@@ -228,7 +300,7 @@ def _render_detail(project_id: str, rows: list[dict]) -> None:
     )
     selected = next(r for r in rows if r["action_id"] == selected_id)
 
-    with st.expander("Action detail", expanded=True):
+    with st.container(border=True):
         col_a, col_b = st.columns([1, 3])
         with col_a:
             status_badge(
@@ -270,7 +342,7 @@ def _render_detail(project_id: str, rows: list[dict]) -> None:
 
 def _render_patch_panel(project_id: str, row: dict) -> None:
     with st.form(f"actions_patch_form_{row['action_id']}"):
-        st.markdown("**Update**")
+        _render_panel_title("Update", "Only changed fields are sent to the service.")
         col_a, col_b, col_c = st.columns(3)
         new_status = col_a.selectbox(
             "Status",
@@ -310,6 +382,7 @@ def _render_patch_panel(project_id: str, row: dict) -> None:
             col_e.date_input(
                 "Due date",
                 value=existing_due or date.today(),
+                format="DD/MM/YYYY",
                 key=f"actions_patch_due_{row['action_id']}",
             )
             if has_due
@@ -354,7 +427,7 @@ def _render_patch_panel(project_id: str, row: dict) -> None:
             actor=config.settings.default_actor,
         )
     except AppError as exc:
-        st.error(f"{exc.code}: {exc.message}")
+        st.error(exc.message)
         return
     st.success("Action updated.")
     st.rerun()
@@ -362,31 +435,39 @@ def _render_patch_panel(project_id: str, row: dict) -> None:
 
 def render() -> None:
     st.header("Action Register")
-    st.caption(
-        "Tracks work items raised from revisions, RFIs, defects, and "
-        "procurement events. AI can draft action lists from a Compare "
-        "result; you decide what gets saved."
-    )
+    _render_page_header()
     project_id = _require_project()
     if project_id is None:
         return
 
-    _create_form(project_id)
-    st.divider()
+    with st.container(border=True):
+        _create_form(project_id)
 
-    filters = _filters_toolbar()
-    st.divider()
+    with st.container(border=True):
+        filters = _filters_toolbar()
 
     rows = action_service.list(project_id, **filters)
+    _render_summary(rows)
     if not rows:
         st.info(
             "No actions match the current filters. Create one above, or "
             "draft a batch from the Revision Compare page.",
-            icon="📝",
         )
         return
 
     df = _rows_to_df(rows)
     st.markdown(f"**{len(rows)} action(s)**")
-    st.dataframe(df.drop(columns=["_id"]), use_container_width=True, hide_index=True)
-    _render_detail(project_id, rows)
+    table_col, detail_col = st.columns([1.45, 1])
+    with table_col:
+        with st.container(border=True):
+            _render_panel_title(
+                "Action register",
+                "Scan owners, priority, due date, and source traceability.",
+            )
+            st.dataframe(
+                df.drop(columns=["_id"]),
+                use_container_width=True,
+                hide_index=True,
+            )
+    with detail_col:
+        _render_detail(project_id, rows)

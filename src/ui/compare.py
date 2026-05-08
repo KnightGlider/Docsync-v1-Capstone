@@ -16,6 +16,7 @@ never auto-saved by the AI.
 from __future__ import annotations
 
 from datetime import date
+from html import escape
 from pathlib import Path
 
 import pandas as pd
@@ -48,6 +49,29 @@ _TASK_PRIORITY_OPTIONS = ("Critical", "High", "Medium", "Low")
 _TASK_STATUS_OPTIONS = ("Open", "In Progress", "Done", "Cancelled")
 
 
+def _render_page_header() -> None:
+    st.markdown(
+        """
+        <section class="ds-page-head">
+            <div>
+                <div class="ds-page-kicker">Revision intelligence</div>
+                <h1>Revision Compare</h1>
+                <div class="ds-page-copy">
+                    Compare two document versions, review metadata and text
+                    changes, export the evidence pack, and draft downstream
+                    actions without letting AI write project records directly.
+                </div>
+            </div>
+            <aside class="ds-page-meta">
+                <div class="ds-doc-meta-label">Workflow</div>
+                <div class="ds-doc-meta-value">Pick versions → Compare → Draft actions</div>
+            </aside>
+        </section>
+        """,
+        unsafe_allow_html=True,
+    )
+
+
 def _require_project() -> str | None:
     pid = st.session_state.get("sel_project_id")
     if not pid:
@@ -62,6 +86,15 @@ def _version_label(v) -> str:
 
 
 def _render_picker(project_id: str) -> None:
+    st.markdown(
+        """
+        <div class="ds-register-title-row">
+            <h3>Compare controls</h3>
+            <span class="ds-motion-note">Primary compare action stays human-triggered</span>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
     families = compare_service.list_families(project_id)
     if not families:
         st.caption(
@@ -91,7 +124,17 @@ def _render_picker(project_id: str) -> None:
     )
     include_text = st.checkbox("Include text diff", value=True, key="cmp_incl_text")
 
-    if st.button("Compare", type="primary", key="cmp_run"):
+    run_col, hint_col = st.columns([1, 3])
+    run = run_col.button(
+        "Compare",
+        type="primary",
+        key="cmp_run",
+        use_container_width=True,
+    )
+    hint_col.caption(
+        "Text diff is optional; metadata changes are always included in the run."
+    )
+    if run:
         if left == right:
             st.error("Left and right versions must differ.")
             return
@@ -106,7 +149,7 @@ def _render_picker(project_id: str) -> None:
                 actor=config.settings.default_actor,
             )
         except AppError as exc:
-            st.error(f"{exc.code}: {exc.message}")
+            st.error(exc.message)
             return
         except Exception as exc:  # noqa: BLE001
             st.error(f"Unexpected error: {exc}")
@@ -123,8 +166,15 @@ def _render_result(project_id: str) -> None:
 
     compare_id = raw["compare_id"]
     summary = raw["summary"]
-    st.divider()
-    st.subheader("Result")
+    st.markdown(
+        """
+        <div class="ds-section-title">
+            <h3>Result workbench</h3>
+            <span class="ds-motion-note">Diff rows use semantic colour states</span>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
     st.caption(
         f"Compare id: `{compare_id}` &middot; "
         f"Left: {st.session_state.get('cmp_last_left_label', '')} &middot; "
@@ -133,9 +183,88 @@ def _render_result(project_id: str) -> None:
     )
 
     preview = _read_preview(compare_id)
+    _render_compare_summary(summary)
 
+    left_col, right_col = st.columns([1, 1])
+    with left_col:
+        _render_metadata_changes(summary)
+        _ai.render_ai_draft(
+            project_id=project_id,
+            task=ai_workflow_service.AiWorkflowTask.COMPARE_CHANGE_SUMMARY,
+            context={
+                "compare_id": compare_id,
+                "left": st.session_state.get("cmp_last_left_label", ""),
+                "right": st.session_state.get("cmp_last_right_label", ""),
+                "summary": summary,
+                "text_diff_preview": preview[:4000] if preview else None,
+            },
+            key=f"ai_compare_{compare_id}",
+            title="AI: change summary",
+            output_label="Editable change-summary draft",
+            helper_text=(
+                "Translates the metadata and text-diff into a paste-ready change "
+                "note for the document register reviewer."
+            ),
+        )
+        _render_action_register_panel(project_id, compare_id, summary, preview)
+    with right_col:
+        _render_text_diff(summary, preview)
+        _render_schedule_impact_panel(project_id, compare_id, summary, preview)
+
+    if st.button("Export HTML + CSV", type="primary", key="cmp_export"):
+        try:
+            exported = compare_service.export_compare(
+                project_id, compare_id, actor=config.settings.default_actor
+            )
+        except AppError as exc:
+            st.error(exc.message)
+            return
+        except Exception as exc:  # noqa: BLE001
+            st.error(f"Unexpected error: {exc}")
+            return
+        st.success(f"Exported to `{Path(exported.report_path).parent.as_posix()}`")
+        _offer_downloads(exported.report_path, exported.csv_path)
+
+
+def _render_compare_summary(summary: dict) -> None:
+    changes = summary.get("metadata_changes", [])
+    status = summary.get("text_diff_status") or "unknown"
+    likely = summary.get("likely_changed_sections")
+    status_label = status.replace("_", " ").title()
+    st.markdown(
+        f"""
+        <div class="ds-compare-summary">
+            <div class="ds-compare-stat">
+                <div class="ds-compare-stat-label">Metadata changes</div>
+                <div class="ds-compare-stat-value">{len(changes)}</div>
+            </div>
+            <div class="ds-compare-stat">
+                <div class="ds-compare-stat-label">Text diff</div>
+                <div class="ds-compare-stat-value">{escape(status_label)}</div>
+            </div>
+            <div class="ds-compare-stat">
+                <div class="ds-compare-stat-label">Likely sections</div>
+                <div class="ds-compare-stat-value">{likely if likely is not None else "—"}</div>
+            </div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+
+def _render_metadata_changes(summary: dict) -> None:
     with st.container(border=True):
-        st.markdown("**Metadata changes**")
+        st.markdown(
+            """
+            <div class="ds-compare-card-title">
+                <h3>Metadata changes</h3>
+                <span class="ds-badge" style="background:#EAF1F7;color:#1E466D">
+                    Governed
+                </span>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
         changes = summary.get("metadata_changes", [])
         if changes:
             st.dataframe(
@@ -153,60 +282,56 @@ def _render_result(project_id: str) -> None:
         else:
             st.caption("No metadata changes detected.")
 
+
+def _render_text_diff(summary: dict, preview: str | None) -> None:
     with st.container(border=True):
-        st.markdown("**Text diff**")
+        st.markdown(
+            """
+            <div class="ds-compare-card-title">
+                <h3>Text diff preview</h3>
+                <span class="ds-badge" style="background:#FFF1D2;color:#90610C">
+                    Preview
+                </span>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
         status = summary.get("text_diff_status")
         reason = summary.get("text_diff_reason")
         if status == TextDiffStatus.COMPLETED.value:
             likely = summary.get("likely_changed_sections")
             st.success(
-                f"✅ Completed — likely changed sections: {likely if likely is not None else '—'}"
+                f"Completed — likely changed sections: {likely if likely is not None else '—'}"
             )
-            # Preview is persisted in summary.json, not in CompareResult — re-read.
             if preview:
+                _render_diff_lines(preview)
                 st.code(preview, language="diff")
             else:
                 st.caption("(No textual differences in the preview window.)")
         elif status == TextDiffStatus.SKIPPED.value:
-            st.warning(f"⚠️ Skipped — {reason or 'no reason provided'}")
+            st.warning(f"Skipped — {reason or 'no reason provided'}")
         else:
-            st.error(f"❌ Failed — {reason or 'no reason provided'}")
+            st.error(f"Failed — {reason or 'no reason provided'}")
 
-    _ai.render_ai_draft(
-        project_id=project_id,
-        task=ai_workflow_service.AiWorkflowTask.COMPARE_CHANGE_SUMMARY,
-        context={
-            "compare_id": compare_id,
-            "left": st.session_state.get("cmp_last_left_label", ""),
-            "right": st.session_state.get("cmp_last_right_label", ""),
-            "summary": summary,
-            "text_diff_preview": preview[:4000] if preview else None,
-        },
-        key=f"ai_compare_{compare_id}",
-        title="AI: change summary",
-        output_label="Editable change-summary draft",
-        helper_text=(
-            "Translates the metadata and text-diff into a paste-ready change "
-            "note for the document register reviewer."
-        ),
+
+def _render_diff_lines(preview: str) -> None:
+    lines = preview.splitlines()[:8]
+    if not lines:
+        return
+    rendered = []
+    for idx, line in enumerate(lines, start=1):
+        kind = "neutral"
+        if line.startswith("+"):
+            kind = "add"
+        elif line.startswith("-"):
+            kind = "del"
+        rendered.append(
+            f"<div class='ds-diff-line {kind}'><span>{idx}</span><span>{escape(line[:120])}</span></div>"
+        )
+    st.markdown(
+        "<div class='ds-diff-lines'>" + "".join(rendered) + "</div>",
+        unsafe_allow_html=True,
     )
-
-    _render_action_register_panel(project_id, compare_id, summary, preview)
-    _render_schedule_impact_panel(project_id, compare_id, summary, preview)
-
-    if st.button("Export HTML + CSV", type="primary", key="cmp_export"):
-        try:
-            exported = compare_service.export_compare(
-                project_id, compare_id, actor=config.settings.default_actor
-            )
-        except AppError as exc:
-            st.error(f"{exc.code}: {exc.message}")
-            return
-        except Exception as exc:  # noqa: BLE001
-            st.error(f"Unexpected error: {exc}")
-            return
-        st.success(f"Exported to `{Path(exported.report_path).parent.as_posix()}`")
-        _offer_downloads(exported.report_path, exported.csv_path)
 
 
 def _render_action_register_panel(
@@ -279,7 +404,7 @@ def _render_action_register_panel(
                         actor=config.settings.default_actor,
                     )
             except AppError as exc:
-                st.error(f"{exc.code}: {exc.message}")
+                st.error(exc.message)
                 return
             except Exception as exc:  # noqa: BLE001
                 st.error(f"Unexpected local AI error: {exc}")
@@ -408,7 +533,7 @@ def _render_action_register_panel(
                     actor=config.settings.default_actor,
                 )
             except AppError as exc:
-                st.error(f"{exc.code}: {exc.message}")
+                st.error(exc.message)
                 return
             except Exception as exc:  # noqa: BLE001
                 st.error(f"Unexpected error: {exc}")
@@ -486,7 +611,7 @@ def _render_schedule_impact_panel(
                         actor=config.settings.default_actor,
                     )
             except AppError as exc:
-                st.error(f"{exc.code}: {exc.message}")
+                st.error(exc.message)
                 return
             except Exception as exc:  # noqa: BLE001
                 st.error(f"Unexpected local AI error: {exc}")
@@ -592,9 +717,10 @@ def _offer_downloads(report_path: str, csv_path: str) -> None:
 
 
 def render() -> None:
-    st.header("Revision Compare")
+    _render_page_header()
     project_id = _require_project()
     if not project_id:
         return
-    _render_picker(project_id)
+    with st.container(border=True):
+        _render_picker(project_id)
     _render_result(project_id)

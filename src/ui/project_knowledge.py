@@ -7,6 +7,8 @@ Ollama model to draft an answer.
 
 from __future__ import annotations
 
+from html import escape
+
 import streamlit as st
 
 from src import config
@@ -21,6 +23,63 @@ def _require_project() -> str | None:
         st.info("Select or create a project first (Home).", icon="📁")
         return None
     return pid
+
+
+def _render_page_header() -> None:
+    st.markdown(
+        """
+        <div class="ds-page-head">
+          <div>
+            <div class="ds-page-kicker">Project Knowledge Chat</div>
+            <h1>Evidence-grounded project Q&amp;A</h1>
+            <div class="ds-page-copy">
+              Search indexed DocSync records, inspect supporting evidence, and
+              ask local AI for cited draft answers that stay tied to source context.
+            </div>
+          </div>
+          <div class="ds-page-meta">
+            <strong>Citations first</strong><br/>
+            Answers are generated only from retrieved evidence and remain
+            draft-only.
+          </div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+
+def _render_panel_title(title: str, detail: str) -> None:
+    st.markdown(
+        f"""
+        <div class="ds-knowledge-title-row">
+          <div>
+            <h3>{escape(title)}</h3>
+            <span>{escape(detail)}</span>
+          </div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+
+def _render_mode_summary(include_project_files: bool, ready: bool) -> None:
+    stats = [
+        ("Evidence", "DocSync", "records indexed", False),
+        ("Project files", "On" if include_project_files else "Off", "optional scan", include_project_files),
+        ("AI answer", "Ready" if ready else "Search only", "local model", not ready),
+    ]
+    html = ["<div class='ds-knowledge-summary'>"]
+    for label, value, detail, is_risk in stats:
+        tone = " risk" if is_risk and label == "AI answer" else ""
+        html.append(
+            f"<div class='ds-knowledge-stat{tone}'>"
+            f"<span>{escape(label)}</span>"
+            f"<strong>{escape(value)}</strong>"
+            f"<em>{escape(detail)}</em>"
+            "</div>"
+        )
+    html.append("</div>")
+    st.markdown("".join(html), unsafe_allow_html=True)
 
 
 def _history_key(project_id: str) -> str:
@@ -42,51 +101,66 @@ def _cached_search(
 
 def render() -> None:
     st.header("Project Knowledge Chat")
-    st.caption(
-        "Ask questions across indexed project records and optional project-folder "
-        "files. Answers cite retrieved evidence and stay draft-only."
-    )
+    _render_page_header()
 
     project_id = _require_project()
     if project_id is None:
         return
 
-    status = local_ai_service.check_status()
-    ready = _ai.render_ai_status(compact=True)
-    st.caption(
-        "Search works from local project evidence. Gemma answers are generated "
-        "only when Ollama is ready; AI never saves project records itself."
-    )
+    control_col, status_col = st.columns([1.45, 1])
+    with status_col:
+        with st.container(border=True):
+            _render_panel_title(
+                "Local AI status",
+                "Search works regardless; answers require Ollama readiness.",
+            )
+            status = local_ai_service.check_status()
+            ready = _ai.render_ai_status(compact=True)
+    with control_col:
+        with st.container(border=True):
+            _render_panel_title(
+                "Question workspace",
+                "Ask one concrete question, then either search evidence or request a cited draft.",
+            )
+            include_project_files = st.checkbox(
+                "Include supported files under the project base folder",
+                value=False,
+                help=(
+                    "Adds a capped scan of .pdf, .docx, .txt, .md, .csv, .json, .html, "
+                    ".xml, and .log files under the project's base path."
+                ),
+            )
+            question = st.text_area(
+                "Ask a project question",
+                placeholder=(
+                    "Examples: When did AHU-L03-01 change? What scope is unclear? "
+                    "Which RFIs mention access panels? What defects are still open?"
+                ),
+                height=130,
+                key="project_knowledge_question",
+            )
+            col_search, col_ask, col_clear = st.columns([1, 1, 1])
+            search_only = col_search.button(
+                "Search",
+                help="Search project evidence without asking local AI.",
+                use_container_width=True,
+            )
+            ask_ai = col_ask.button(
+                "Ask AI",
+                disabled=not ready,
+                help=f"Ask {status.model} for a cited draft answer.",
+                use_container_width=True,
+            )
+            clear = col_clear.button(
+                "Clear",
+                help="Clear the current chat history in this browser session.",
+                use_container_width=True,
+            )
+            if clear:
+                st.session_state[_history_key(project_id)] = []
+                st.rerun()
 
-    include_project_files = st.checkbox(
-        "Include supported files under the project base folder",
-        value=False,
-        help=(
-            "Adds a capped scan of .pdf, .docx, .txt, .md, .csv, .json, .html, "
-            ".xml, and .log files under the project's base path."
-        ),
-    )
-    question = st.text_area(
-        "Ask a project question",
-        placeholder=(
-            "Examples: When did AHU-L03-01 change? What scope is unclear? "
-            "Which RFIs mention access panels? What defects are still open?"
-        ),
-        height=110,
-        key="project_knowledge_question",
-    )
-
-    col_search, col_ask, col_clear = st.columns([1, 1, 1])
-    search_only = col_search.button("Search evidence", use_container_width=True)
-    ask_ai = col_ask.button(
-        f"Ask {status.model}",
-        disabled=not ready,
-        use_container_width=True,
-    )
-    clear = col_clear.button("Clear chat", use_container_width=True)
-    if clear:
-        st.session_state[_history_key(project_id)] = []
-        st.rerun()
+    _render_mode_summary(include_project_files, ready)
 
     if search_only:
         _run_search(project_id, question, include_project_files)
@@ -101,7 +175,7 @@ def _run_search(project_id: str, question: str, include_project_files: bool) -> 
         with st.spinner("Searching project evidence..."):
             hits = _cached_search(project_id, question, include_project_files)
     except AppError as exc:
-        st.error(f"{exc.code}: {exc.message}")
+        st.error(exc.message)
         return
     except Exception as exc:  # noqa: BLE001
         st.error(f"Unexpected search error: {exc}")
@@ -132,7 +206,7 @@ def _run_question(
                 actor=config.settings.default_actor,
             )
     except AppError as exc:
-        st.error(f"{exc.code}: {exc.message}")
+        st.error(exc.message)
         return
     except Exception as exc:  # noqa: BLE001
         st.error(f"Unexpected local AI error: {exc}")
@@ -156,6 +230,10 @@ def _run_question(
 
 def _render_history(project_id: str) -> None:
     history = st.session_state.get(_history_key(project_id), [])
+    _render_panel_title(
+        "Answer stream",
+        "Newest search or answer appears first, with evidence expandable underneath.",
+    )
     if not history:
         st.info(
             "Ask a question or search evidence to start. The assistant only "
@@ -165,7 +243,7 @@ def _render_history(project_id: str) -> None:
 
     for idx, item in enumerate(reversed(history), start=1):
         with st.container(border=True):
-            st.markdown(f"**Question**: {item['question']}")
+            st.markdown(f"**Question:** {item['question']}")
             st.markdown(item["answer"])
             meta = []
             if item.get("model"):

@@ -18,6 +18,7 @@ the AUD footer required by HVAC Domain Enhancements §11.
 from __future__ import annotations
 
 from datetime import date, timedelta
+from html import escape
 
 import pandas as pd
 import plotly.graph_objects as go
@@ -29,9 +30,10 @@ from src.domain.models import (
     CashflowEvent,
     ProcurementItem,
     ProcurementPlanRequest,
+    ProcurementPlanResult,
 )
 from src.infrastructure.fmt import fmt_date_au, fmt_money_au
-from src.services import ai_workflow_service, procurement_service
+from src.services import ai_workflow_service, audit_service, procurement_service
 from src.ui import _ai
 
 _DEFAULT_ITEM = {
@@ -57,6 +59,31 @@ _FOOTER = (
 )
 
 
+def _result_from_audit_payload(payload: dict | None) -> ProcurementPlanResult | None:
+    if not payload:
+        return None
+    if not {"items", "cashflow_series", "negative_windows"} <= payload.keys():
+        return None
+    return ProcurementPlanResult.model_validate(payload)
+
+
+def _try_load_last_plan(project_id: str) -> None:
+    """Hydrate the result board from the most recent full procurement audit row."""
+    key = f"proc_last_result_{project_id}"
+    if st.session_state.get(key):
+        return
+    events = audit_service.list_events(
+        project_id=project_id,
+        event_types=["procurement_plan"],
+        limit=1,
+    )
+    if not events:
+        return
+    result = _result_from_audit_payload(events[0].payload)
+    if result is not None:
+        st.session_state[key] = result
+
+
 def _require_project() -> str | None:
     pid = st.session_state.get("sel_project_id")
     if not pid:
@@ -65,8 +92,63 @@ def _require_project() -> str | None:
     return pid
 
 
+def _render_page_header() -> None:
+    st.markdown(
+        """
+        <div class="ds-page-head">
+          <div>
+            <div class="ds-page-kicker">Procurement Planner</div>
+            <h1>Cashflow-aware procurement board</h1>
+            <div class="ds-page-copy">
+              Model lead times, supplier deposits, delivery claims, and cash events
+              in one review surface before committing to a procurement sequence.
+            </div>
+          </div>
+          <div class="ds-page-meta">
+            <strong>Draft-only AI rail</strong><br/>
+            Planner results are computed locally; mitigations are generated only
+            after human review.
+          </div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+
+def _render_stepper(active_index: int) -> None:
+    steps = ["Procurement items", "Cashflow events", "Analysis window", "Mitigation"]
+    html = ["<div class='ds-stepper ds-proc-stepper'>"]
+    for index, label in enumerate(steps, start=1):
+        state = "active" if index == active_index else "done" if index < active_index else ""
+        html.append(
+            f"<div class='ds-step {state}'>"
+            f"<span class='ds-step-index'>{index}</span>"
+            f"<span class='ds-step-label'>{escape(label)}</span>"
+            "</div>"
+        )
+    html.append("</div>")
+    st.markdown("".join(html), unsafe_allow_html=True)
+
+
+def _render_workbench_title(title: str, detail: str) -> None:
+    st.markdown(
+        f"""
+        <div class="ds-proc-title-row">
+          <div>
+            <h3>{escape(title)}</h3>
+            <span>{escape(detail)}</span>
+          </div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+
 def _items_editor() -> list[ProcurementItem]:
-    st.markdown("### Step 1 — Procurement items")
+    _render_workbench_title(
+        "Procurement items",
+        "Lead time, need date, split payments, and buffer controls.",
+    )
     items_df: pd.DataFrame = st.session_state.get("proc_items_df")
     if items_df is None:
         items_df = pd.DataFrame([_DEFAULT_ITEM])
@@ -121,7 +203,10 @@ def _items_editor() -> list[ProcurementItem]:
 
 
 def _events_editor() -> list[CashflowEvent]:
-    st.markdown("### Step 2 — Cashflow events (inflows/outflows)")
+    _render_workbench_title(
+        "Cashflow events",
+        "Progress claims, committed costs, and other inflow/outflow assumptions.",
+    )
     df: pd.DataFrame = st.session_state.get("proc_events_df")
     if df is None:
         df = pd.DataFrame([_DEFAULT_EVENT])
@@ -166,10 +251,9 @@ def _events_editor() -> list[CashflowEvent]:
 
 
 def _window_picker() -> tuple[date | None, date | None]:
-    st.markdown("### Step 3 — Analysis window (optional)")
-    st.caption(
-        "Leave blank to auto-derive from the earliest and latest event date "
-        "(includes synthetic deposit/delivery dates from items)."
+    _render_workbench_title(
+        "Analysis window",
+        "Leave unconstrained to auto-derive from item and event dates.",
     )
     col_a, col_b = st.columns(2)
     use_window = col_a.checkbox(
@@ -179,10 +263,16 @@ def _window_picker() -> tuple[date | None, date | None]:
         return None, None
     today = date.today()
     start = col_a.date_input(
-        "Window start", value=today - timedelta(days=30), key="proc_w_start"
+        "Window start",
+        value=today - timedelta(days=30),
+        format="DD/MM/YYYY",
+        key="proc_w_start",
     )
     end = col_b.date_input(
-        "Window end", value=today + timedelta(days=120), key="proc_w_end"
+        "Window end",
+        value=today + timedelta(days=120),
+        format="DD/MM/YYYY",
+        key="proc_w_end",
     )
     if start > end:
         st.error("Window start must be on or before window end.")
@@ -199,7 +289,7 @@ def _render_items_table(result_items) -> None:
                 "Order by": fmt_date_au(r.order_by_date),
                 "Deposit": fmt_money_au(r.deposit_outflow["amount"]),
                 "Delivery": fmt_money_au(r.delivery_outflow["amount"]),
-                "Risk": "⚠️ Flagged" if r.risk_flag else "✅ OK",
+                "Status": "At Risk" if r.risk_flag else "On Track",
                 "Notes": r.risk_reason or "",
             }
         )
@@ -217,34 +307,69 @@ def _render_chart(series: list[dict]) -> None:
             x=df["date"],
             y=df["balance"],
             mode="lines",
-            line=dict(color="#1C3C62", width=2),
+            line=dict(color="#2C74A7", width=3),
+            fill="tozeroy",
+            fillcolor="rgba(44,116,167,.10)",
             name="Balance",
         )
     )
-    fig.add_hline(y=0, line_dash="dot", line_color="#C0392B")
+    fig.add_hline(y=0, line_dash="dot", line_color="#C74735")
     fig.update_layout(
-        height=300,
-        margin=dict(l=10, r=10, t=10, b=10),
+        height=260,
+        margin=dict(l=10, r=10, t=18, b=10),
+        paper_bgcolor="rgba(0,0,0,0)",
+        plot_bgcolor="rgba(255,255,255,.82)",
+        font=dict(color="#12324A", size=12),
         xaxis_title=None,
         yaxis_title="Cumulative balance (AUD)",
         hovermode="x unified",
+        showlegend=False,
     )
+    fig.update_xaxes(gridcolor="rgba(217,224,231,.70)")
+    fig.update_yaxes(gridcolor="rgba(217,224,231,.70)", zeroline=False)
     st.plotly_chart(fig, use_container_width=True)
 
 
 def _render_negative_windows(windows) -> None:
     if not windows:
-        st.success("✅ No cash-negative windows detected.")
+        st.success("No cash-negative windows detected.")
         return
-    st.warning(
-        f"⚠️ {len(windows)} cash-negative window(s) detected:"
-    )
+    st.warning(f"{len(windows)} cash-negative window(s) detected:")
     for w in windows:
         st.markdown(
             f"- **{fmt_date_au(w.start)} → {fmt_date_au(w.end)}** · "
             f"{w.duration_days} day(s) · "
             f"max shortfall **{fmt_money_au(w.max_shortfall)}**"
         )
+
+
+def _min_balance(series: list[dict]) -> float:
+    balances = [float(point.get("balance") or 0) for point in series]
+    return min(balances) if balances else 0.0
+
+
+def _render_result_summary(result) -> None:
+    flagged = sum(1 for item in result.items if item.risk_flag)
+    negative_days = sum(window.duration_days for window in result.negative_windows)
+    min_balance = _min_balance(result.cashflow_series)
+    stats = [
+        ("Items", str(len(result.items)), "planned", False),
+        ("At risk", str(flagged), "order windows", flagged > 0),
+        ("Min balance", fmt_money_au(min_balance), "lowest point", min_balance < 0),
+        ("Negative days", str(negative_days), "cash window", negative_days > 0),
+    ]
+    html = ["<div class='ds-proc-summary'>"]
+    for label, value, detail, is_risk in stats:
+        tone = " risk" if is_risk else ""
+        html.append(
+            f"<div class='ds-proc-stat{tone}'>"
+            f"<span>{escape(label)}</span>"
+            f"<strong>{escape(value)}</strong>"
+            f"<em>{escape(detail)}</em>"
+            "</div>"
+        )
+    html.append("</div>")
+    st.markdown("".join(html), unsafe_allow_html=True)
 
 
 def _result_context(result) -> dict:
@@ -260,17 +385,35 @@ def _result_context(result) -> dict:
 
 
 def render() -> None:
-    st.header("Procurement Planner")
+    _render_page_header()
     project_id = _require_project()
     if not project_id:
         return
+    _try_load_last_plan(project_id)
 
-    items = _items_editor()
-    st.divider()
-    events = _events_editor()
-    st.divider()
-    window_start, window_end = _window_picker()
-    st.divider()
+    _render_stepper(1)
+
+    with st.container(border=True):
+        st.markdown(
+            """
+            <div class="ds-proc-workbench-head">
+              <div>
+                <h3>Planner inputs</h3>
+                <span>Tabs keep the working surface dense without burying controls.</span>
+              </div>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+        tab_items, tab_events, tab_window = st.tabs(
+            ["Procurement items", "Cashflow events", "Analysis window"]
+        )
+        with tab_items:
+            items = _items_editor()
+        with tab_events:
+            events = _events_editor()
+        with tab_window:
+            window_start, window_end = _window_picker()
 
     if not items and not events:
         st.info(
@@ -279,7 +422,16 @@ def render() -> None:
         )
         return
 
-    if st.button("Run plan", type="primary", key="proc_run"):
+    run_col, context_col = st.columns([1, 3])
+    run_clicked = run_col.button(
+        "Run plan",
+        type="primary",
+        key="proc_run",
+        use_container_width=True,
+    )
+    context_col.caption(_FOOTER)
+
+    if run_clicked:
         try:
             result = procurement_service.plan(
                 project_id,
@@ -292,7 +444,7 @@ def render() -> None:
                 actor=config.settings.default_actor,
             )
         except AppError as exc:
-            st.error(f"{exc.code}: {exc.message}")
+            st.error(exc.message)
             return
         except Exception as exc:  # noqa: BLE001
             st.error(f"Unexpected error: {exc}")
@@ -302,27 +454,72 @@ def render() -> None:
 
     result = st.session_state.get(f"proc_last_result_{project_id}")
     if result is None:
+        st.markdown(
+            """
+            <div class="ds-empty-command">
+              <strong>Ready for first procurement run.</strong><br/>
+              The result board will show order-by dates, cashflow trajectory,
+              risk windows, and a draft-only mitigation rail after Run plan.
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
         return
 
     st.markdown("### Results")
-    if result.items:
-        _render_items_table(result.items)
-    _render_negative_windows(result.negative_windows)
-    if result.cashflow_series:
-        _render_chart(result.cashflow_series)
-    if result.negative_windows:
-        _ai.render_ai_draft(
-            project_id=project_id,
-            task=ai_workflow_service.AiWorkflowTask.PROCUREMENT_MITIGATION,
-            context=_result_context(result),
-            key=f"ai_procurement_{result.plan_id}",
-            title="AI: cashflow mitigation plan",
-            output_label="Editable mitigation draft",
-            helper_text=(
-                "Drafts mitigations for the negative-cash windows above using "
-                "the canonical levers (later deposit, earlier progress claim, "
-                "extra buffer days). Saving still happens through Run plan."
-            ),
-        )
-    st.caption(_FOOTER)
+    _render_result_summary(result)
+    left, right = st.columns([1.55, 1])
+    with left:
+        with st.container(border=True):
+            st.markdown(
+                """
+                <div class="ds-proc-result-title">
+                  <h3>Procurement item risk</h3>
+                  <span>Order-by dates and payment splits from the latest plan.</span>
+                </div>
+                """,
+                unsafe_allow_html=True,
+            )
+            if result.items:
+                _render_items_table(result.items)
+        with st.container(border=True):
+            st.markdown(
+                """
+                <div class="ds-proc-result-title">
+                  <h3>Cashflow window</h3>
+                  <span>Chart reveal follows cumulative AUD balance.</span>
+                </div>
+                """,
+                unsafe_allow_html=True,
+            )
+            _render_negative_windows(result.negative_windows)
+            if result.cashflow_series:
+                _render_chart(result.cashflow_series)
+    with right:
+        with st.container(border=True):
+            st.markdown(
+                """
+                <div class="ds-proc-result-title">
+                  <h3>AI mitigation rail</h3>
+                  <span>Secondary advice, never an auto-save path.</span>
+                </div>
+                """,
+                unsafe_allow_html=True,
+            )
+            if result.negative_windows:
+                _ai.render_ai_draft(
+                    project_id=project_id,
+                    task=ai_workflow_service.AiWorkflowTask.PROCUREMENT_MITIGATION,
+                    context=_result_context(result),
+                    key=f"ai_procurement_{result.plan_id}",
+                    title="AI: cashflow mitigation plan",
+                    output_label="Editable mitigation draft",
+                    helper_text=(
+                        "Drafts mitigations for the negative-cash windows above using "
+                        "the canonical levers (later deposit, earlier progress claim, "
+                        "extra buffer days). Saving still happens through Run plan."
+                    ),
+                )
+            else:
+                st.success("AI mitigation is not needed while the plan has no negative cash window.")
     st.caption(f"Plan id: `{result.plan_id}`")
