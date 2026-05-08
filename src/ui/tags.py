@@ -13,6 +13,7 @@ for business actions.
 
 from __future__ import annotations
 
+from html import escape
 from pathlib import Path
 
 import streamlit as st
@@ -27,6 +28,50 @@ from src.domain.models import (
 from src.infrastructure.file_store import output_dir
 from src.services import ai_workflow_service, audit_service, tag_service
 from src.ui import _ai
+
+
+def _render_page_header() -> None:
+    st.markdown(
+        """
+        <section class="ds-page-head">
+            <div>
+                <div class="ds-page-kicker">Asset data governance</div>
+                <h1>Tag Reconciliation</h1>
+                <div class="ds-page-copy">
+                    Reconcile drawing, schedule, and schematic equipment tags
+                    through a review-first workflow. Dry-runs never write files;
+                    approval and rollback stay explicit.
+                </div>
+            </div>
+            <aside class="ds-page-meta">
+                <div class="ds-doc-meta-label">Workflow</div>
+                <div class="ds-doc-meta-value">Import → Review → Approve → Rollback</div>
+            </aside>
+        </section>
+        """,
+        unsafe_allow_html=True,
+    )
+
+
+def _render_stepper(raw: dict | None, approved_count: int, has_snapshot: bool) -> None:
+    review_state = "active" if raw else ""
+    import_state = "done" if raw else "active"
+    approve_state = "done" if approved_count else ("active" if raw else "")
+    rollback_state = "active" if has_snapshot else ""
+    steps = [
+        (1, "Import", import_state),
+        (2, "Review", review_state),
+        (3, "Approve & Export", approve_state),
+        (4, "Rollback", rollback_state),
+    ]
+    html = ["<div class='ds-stepper'>"]
+    for idx, label, state in steps:
+        html.append(
+            f"<div class='ds-step {state}'><div class='ds-step-index'>{idx}</div>"
+            f"<div class='ds-step-label'>{escape(label)}</div></div>"
+        )
+    html.append("</div>")
+    st.markdown("".join(html), unsafe_allow_html=True)
 
 
 def _require_project() -> str | None:
@@ -54,7 +99,15 @@ def _persist_upload(uploaded_file, project_id: str, source_label: str) -> Path |
 
 
 def _step_one_import(project_id: str) -> None:
-    st.markdown("### Step 1 — Import")
+    st.markdown(
+        """
+        <div class="ds-register-title-row">
+            <h3>Import sources</h3>
+            <span class="ds-motion-note">Dry-run only, no export files yet</span>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
     col_a, col_b, col_c = st.columns(3)
     a = col_a.file_uploader(
         "Drawing tags (Source A)", type=["csv"], key="tag_src_a"
@@ -96,7 +149,7 @@ def _step_one_import(project_id: str) -> None:
                 actor=config.settings.default_actor,
             )
         except AppError as exc:
-            st.error(f"{exc.code}: {exc.message}")
+            st.error(exc.message)
             return
         except Exception as exc:  # noqa: BLE001
             st.error(f"Unexpected error: {exc}")
@@ -119,7 +172,17 @@ def _step_two_review(project_id: str) -> None:
     if not raw:
         return
 
-    st.markdown("### Step 2 — Review suggestions  (no files have been written yet)")
+    st.markdown(
+        """
+        <div class="ds-register-title-row">
+            <h3>Suggestions to review</h3>
+            <span class="ds-badge" style="background:#FFF1D2;color:#90610C">
+                No files written
+            </span>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
     summary = raw["summary"]
     st.caption(
         f"A={summary['source_a_count']}  "
@@ -129,6 +192,7 @@ def _step_two_review(project_id: str) -> None:
         f"Duplicates={summary['duplicate_count']}  "
         f"Suggestions={summary['suggested_mapping_count']}"
     )
+    _render_summary_stats(summary)
 
     suggestions = raw["suggestions"]
     if not suggestions:
@@ -175,6 +239,50 @@ def _step_two_review(project_id: str) -> None:
     for row in edited:
         approved_state[row["_id"]] = bool(row["Approve"])
 
+    return summary, suggestions, approved_state
+
+
+def _render_summary_stats(summary: dict) -> None:
+    st.markdown(
+        f"""
+        <div class="ds-tag-summary">
+            <div class="ds-tag-stat">
+                <span>Source A</span>
+                <strong>{summary['source_a_count']}</strong>
+            </div>
+            <div class="ds-tag-stat">
+                <span>Source B</span>
+                <strong>{summary['source_b_count']}</strong>
+            </div>
+            <div class="ds-tag-stat">
+                <span>Source C</span>
+                <strong>{summary['source_c_count']}</strong>
+            </div>
+            <div class="ds-tag-stat">
+                <span>Missing</span>
+                <strong>{summary['missing_count']}</strong>
+            </div>
+            <div class="ds-tag-stat">
+                <span>Duplicates</span>
+                <strong>{summary['duplicate_count']}</strong>
+            </div>
+            <div class="ds-tag-stat">
+                <span>Suggestions</span>
+                <strong>{summary['suggested_mapping_count']}</strong>
+            </div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+
+def _render_ai_explainer(
+    project_id: str,
+    raw: dict,
+    summary: dict,
+    suggestions: list[dict],
+    approved_state: dict,
+) -> None:
     _ai.render_ai_draft(
         project_id=project_id,
         task=ai_workflow_service.AiWorkflowTask.TAG_RECONCILIATION_EXPLAINER,
@@ -201,13 +309,23 @@ def _step_three_approve(project_id: str) -> None:
 
     approved_state = st.session_state.get("tag_approved_ids", {})
     approved_ids = [mid for mid, on in approved_state.items() if on]
-    st.markdown("### Step 3 — Approve & export")
+    st.markdown(
+        """
+        <div class="ds-register-title-row">
+            <h3>Approve & export</h3>
+            <span class="ds-badge" style="background:#DCF3E5;color:#246B43">
+                Human approval
+            </span>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
     if not approved_ids:
         st.caption("Tick at least one suggestion to enable export.")
         return
 
     if st.button(
-        "⚠️ Approve selected and export",
+        "Approve selected and export",
         type="primary",
         key="tag_approve_export",
     ):
@@ -222,7 +340,7 @@ def _step_three_approve(project_id: str) -> None:
                 actor=config.settings.default_actor,
             )
         except AppError as exc:
-            st.error(f"{exc.code}: {exc.message}")
+            st.error(exc.message)
             return
         except Exception as exc:  # noqa: BLE001
             st.error(f"Unexpected error: {exc}")
@@ -267,7 +385,17 @@ def _step_four_rollback(project_id: str) -> None:
     if not has_snapshot:
         return
 
-    st.markdown("### Step 4 — Rollback")
+    st.markdown(
+        """
+        <div class="ds-register-title-row">
+            <h3>Rollback / undo</h3>
+            <span class="ds-badge" style="background:#FBE1DC;color:#9B2D20">
+                Snapshot restore
+            </span>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
     st.caption(
         "Restores the most recent snapshot under "
         f"`outputs/tags/{run_id}/snapshots/`. "
@@ -295,7 +423,7 @@ def _step_four_rollback(project_id: str) -> None:
                     actor=config.settings.default_actor,
                 )
             except AppError as exc:
-                st.error(f"{exc.code}: {exc.message}")
+                st.error(exc.message)
                 st.session_state[confirm_key] = False
                 return
             except Exception as exc:  # noqa: BLE001
@@ -309,20 +437,111 @@ def _step_four_rollback(project_id: str) -> None:
             )
             st.session_state[confirm_key] = False
         return
-    if st.button("↩ Roll back to last snapshot", key="tag_rollback_intent"):
+    if st.button("Roll back to last snapshot", key="tag_rollback_intent"):
         st.session_state[confirm_key] = True
         st.rerun()
 
 
+def _try_hydrate_from_db(project_id: str) -> None:
+    """Populate tag_last_result from DB if session state is empty.
+
+    Called at the top of render() so a seeded or previously-reconciled
+    project jumps straight to Step 2 (Review) instead of showing the
+    Import form on first load.
+    """
+    key = f"tag_last_result_{project_id}"
+    if st.session_state.get(key):
+        return  # already loaded from this or a prior page hit
+
+    from src.persistence.db import get_conn as _get_conn
+    from src.persistence.repositories import (
+        tag_runs_for_project,
+        tag_mappings_for_run,
+    )
+
+    with _get_conn() as conn:
+        runs = tag_runs_for_project(conn, project_id)
+
+    # Use the most recent run that has at least one suggestion
+    reconcile_run = next(
+        (r for r in runs if (r.get("suggestion_count") or 0) > 0), None
+    )
+    if reconcile_run is None:
+        return  # no reconcile data yet — step 1 is correct
+
+    run_id = reconcile_run["tag_run_id"]
+    with _get_conn() as conn:
+        mappings = tag_mappings_for_run(conn, run_id)
+
+    # Reconstruct the shape that _step_two_review expects.
+    # TagSuggestion uses aliased keys "from" and "to" (not from_tag/to_tag).
+    suggestions = [
+        {
+            "mapping_id": m["mapping_id"],
+            "from": m["from_tag"],
+            "to": m["to_tag"],
+            "rule_applied": m["rule_applied"],
+            "confidence": m["confidence"],
+            "sources_present": {},  # not stored in DB; badges omitted (P2)
+        }
+        for m in mappings
+    ]
+    summary = {
+        "suggested_mapping_count": reconcile_run.get("suggestion_count", len(mappings)),
+        "missing_count": reconcile_run.get("missing_count", 0),
+        "duplicate_count": reconcile_run.get("duplicate_count", 0),
+        "source_a_count": 0,
+        "source_b_count": 0,
+        "source_c_count": 0,
+    }
+    st.session_state[key] = {
+        "run_id": run_id,
+        "summary": summary,
+        "suggestions": suggestions,
+    }
+    # Restore approved-checkbox state so already-approved mappings show ticked
+    st.session_state["tag_approved_ids"] = {
+        m["mapping_id"]: True
+        for m in mappings
+        if m.get("approved_flag") == 1
+    }
+
+
+def _has_snapshot(project_id: str) -> bool:
+    raw = st.session_state.get(f"tag_last_result_{project_id}")
+    if not raw or not raw.get("run_id"):
+        return False
+    snap_root = output_dir("tags", raw["run_id"]) / "snapshots"
+    return snap_root.exists() and any(p.is_dir() for p in snap_root.iterdir())
+
+
 def render() -> None:
-    st.header("Tag Reconciliation")
+    _render_page_header()
     project_id = _require_project()
     if not project_id:
         return
-    _step_one_import(project_id)
-    st.divider()
-    _step_two_review(project_id)
-    st.divider()
-    _step_three_approve(project_id)
-    st.divider()
-    _step_four_rollback(project_id)
+    _try_hydrate_from_db(project_id)  # F-012: surface seeded/prior run on fresh load
+    raw = st.session_state.get(f"tag_last_result_{project_id}")
+    approved_state = st.session_state.get("tag_approved_ids", {})
+    approved_count = sum(1 for on in approved_state.values() if on)
+    _render_stepper(raw, approved_count, _has_snapshot(project_id))
+
+    with st.container(border=True):
+        _step_one_import(project_id)
+
+    raw = st.session_state.get(f"tag_last_result_{project_id}")
+    if not raw:
+        return
+
+    review_col, action_col = st.columns([1.45, 1])
+    with review_col:
+        review_result = _step_two_review(project_id)
+    if not review_result:
+        return
+    summary, suggestions, approved_state = review_result
+    with action_col:
+        _render_ai_explainer(
+            project_id, raw, summary, suggestions, approved_state
+        )
+        _step_three_approve(project_id)
+        _step_four_rollback(project_id)

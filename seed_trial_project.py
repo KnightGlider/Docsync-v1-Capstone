@@ -202,65 +202,83 @@ TAG_SCHEMATIC = [
 
 
 def seed_tags(project_id: str) -> None:
-    from src.persistence.repositories import tag_runs_for_project
+    from src.persistence.repositories import tag_runs_for_project, tag_mappings_for_run
+    from src.services import audit_service as _audit_svc
+
     with get_conn() as conn:
         runs = tag_runs_for_project(conn, project_id)
-    if runs:
-        print(f"[3] Tag runs already exist ({len(runs)}) → skipping")
-        return
 
     tag_dir = Path("data") / "demo" / "trial" / "tags"
     src_a = tag_dir / "drawing.csv"
     src_b = tag_dir / "schedule.csv"
     src_c = tag_dir / "schematic.csv"
 
-    _write_csv(src_a, ["tag"], TAG_DRAWING)
-    _write_csv(src_b, ["tag"], TAG_SCHEDULE)
-    _write_csv(src_c, ["tag"], TAG_SCHEMATIC)
+    if not runs:
+        # First run — write CSVs, import, and reconcile
+        _write_csv(src_a, ["tag"], TAG_DRAWING)
+        _write_csv(src_b, ["tag"], TAG_SCHEDULE)
+        _write_csv(src_c, ["tag"], TAG_SCHEMATIC)
 
-    # Import sources
-    tag_service.import_tag_sources(
-        project_id=project_id,
-        paths=TagSourcePaths(
-            source_a_path=str(src_a),
-            source_b_path=str(src_b),
-            source_c_path=str(src_c),
-        ),
-        actor=ACTOR,
+        tag_service.import_tag_sources(
+            project_id=project_id,
+            paths=TagSourcePaths(
+                source_a_path=str(src_a),
+                source_b_path=str(src_b),
+                source_c_path=str(src_c),
+            ),
+            actor=ACTOR,
+        )
+
+        rec = tag_service.reconcile(
+            project_id=project_id,
+            req=TagReconcileRequest(
+                source_a_path=str(src_a),
+                source_b_path=str(src_b),
+                source_c_path=str(src_c),
+                similarity_threshold=0.88,
+            ),
+            actor=ACTOR,
+        )
+        run_id = rec.run_id
+        summary_line = (
+            f"Tags: {rec.summary['source_a_count']} drawing / "
+            f"{rec.summary['source_b_count']} schedule / "
+            f"{rec.summary['source_c_count']} schematic — "
+            f"{rec.summary['suggested_mapping_count']} mappings, "
+            f"{rec.summary['missing_count']} missing"
+        )
+    else:
+        # Reconcile run already exists — use the most recent one
+        run_id = runs[0]["tag_run_id"]
+        print(f"[3] Tag runs already exist ({len(runs)}) -> using run {run_id[:12]}...")
+        summary_line = f"Tags: using existing run {run_id[:12]}..."
+
+    # Check whether approve has already been done (separate idempotency guard)
+    approve_events = _audit_svc.list_events(
+        project_id=project_id, event_types=["tag_approve"], limit=5
     )
+    if approve_events:
+        print(f"[3] Tag approve already done ({len(approve_events)} events) -> skipping approve")
+        _step(summary_line + ", approve already applied")
+        return
 
-    # Reconcile
-    rec = tag_service.reconcile(
-        project_id=project_id,
-        req=TagReconcileRequest(
-            source_a_path=str(src_a),
-            source_b_path=str(src_b),
-            source_c_path=str(src_c),
-            similarity_threshold=0.88,
-        ),
-        actor=ACTOR,
-    )
+    # Approve high-confidence mappings from the run
+    with get_conn() as conn:
+        mappings = tag_mappings_for_run(conn, run_id)
 
-    # Auto-approve high-confidence suggestions
     high_conf = [
-        s.mapping_id for s in rec.suggestions if s.confidence >= 0.88
+        m["mapping_id"] for m in mappings if (m.get("confidence") or 0) >= 0.88
     ]
     if high_conf:
         tag_service.approve(
             project_id=project_id,
-            run_id=rec.run_id,
+            run_id=run_id,
             req=TagApproveRequest(approved_mapping_ids=high_conf, actor=ACTOR),
             actor=ACTOR,
         )
-
-    _step(
-        f"Tags: {rec.summary['source_a_count']} drawing / "
-        f"{rec.summary['source_b_count']} schedule / "
-        f"{rec.summary['source_c_count']} schematic — "
-        f"{rec.summary['suggested_mapping_count']} mappings, "
-        f"{rec.summary['missing_count']} missing, "
-        f"{len(high_conf)} approved"
-    )
+        _step(summary_line + f", {len(high_conf)} approved")
+    else:
+        _step(summary_line + ", no high-confidence mappings to approve")
 
 
 # ── step 4: action register --------------------------------------------------
