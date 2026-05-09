@@ -128,15 +128,34 @@ _TASK_PROMPTS: dict[AiWorkflowTask, str] = {
         "project name/project_id from context only if you mention them."
     ),
     AiWorkflowTask.COMPARE_CHANGE_SUMMARY: (
-        "Summarise the revision compare result for a document controller. "
-        "Use these sections:\n"
-        "- **What changed** — 3-5 short bullets pulled from metadata_changes "
-        "and text_diff_preview.\n"
-        "- **Risks for site** — implications for commissioning, tag "
-        "reconciliation, or RFIs.\n"
-        "- **Documents and tags to re-check** — concrete follow-ups.\n"
-        "If text_diff_status is 'skipped' or 'failed', say so and lean on "
-        "the metadata changes."
+        "Write a revision-review note for an HVAC drawing/document "
+        "controller comparing the left revision against the right revision. "
+        "Use these exact sections in this order:\n"
+        "- **Equipment airflow comparison** — Markdown table with columns: "
+        "Equipment tag, Left revision airflow, Right revision airflow, "
+        "Status, Reviewer note. If Context JSON includes "
+        "`equipment_airflow_comparison`, list every row from it, including "
+        "unchanged/matching equipment. Do not omit unchanged equipment. Use "
+        "Status values Match, Changed, Missing, or Needs review. If full "
+        "equipment context is unavailable, state that the model only has "
+        "metadata/diff context and cannot list every unchanged item.\n"
+        "- **What changed** — concise bullets from metadata_changes, "
+        "text_diff_preview, left_text_excerpt, right_text_excerpt, and the "
+        "equipment table. Include airflow value changes side by side where "
+        "visible.\n"
+        "- **What this could affect** — likely downstream impacts for "
+        "commissioning, TAB/balancing, BMS/controls points, procurement, "
+        "RFIs, tag reconciliation, and coordinated drawings. Only mention "
+        "an area when the supplied context supports it.\n"
+        "- **Site considerations** — practical reviewer/site checks, such as "
+        "whether the equipment needs rebalance/retest, commissioning sheet "
+        "updates, or supervisor confirmation.\n"
+        "- **Documents to cross-check** — concrete document classes/tags to "
+        "manually check for consistency.\n"
+        "Rules: compare left-to-right; never invent equipment tags, airflow "
+        "figures, or document numbers; use TBD where a value is unclear. If "
+        "text_diff_status is 'skipped' or 'failed', say so and lean on the "
+        "metadata changes."
     ),
     AiWorkflowTask.TAG_RECONCILIATION_EXPLAINER: (
         "Explain the tag-reconciliation suggestions to a reviewer. Use:\n"
@@ -1378,11 +1397,22 @@ def _normalise_workflow_content(
         "- **sequence of key events**"
     ):
         return _fallback_audit_timeline(_format_context_for_prompt(context))
-    if task == AiWorkflowTask.COMPARE_CHANGE_SUMMARY and "**what changed**" not in text.lower():
+    if (
+        task == AiWorkflowTask.COMPARE_CHANGE_SUMMARY
+        and "**equipment airflow comparison**" not in text.lower()
+    ):
         return (
-            "- **What changed** — AI draft unavailable. Review the metadata changes below manually.\n"
-            "- **Risks for site** — Assess commissioning, tag reconciliation, and RFI impacts from the compare report.\n"
-            "- **Documents and tags to re-check** — See the compare report for specific follow-ups."
+            "- **Equipment airflow comparison** — AI draft unavailable. "
+            "Review the extracted compare evidence manually.\n"
+            "- **What changed** — Review the metadata changes and text diff "
+            "below manually.\n"
+            "- **What this could affect** — Assess commissioning, balancing, "
+            "BMS/controls, tag reconciliation, and RFI impacts from the "
+            "compare report.\n"
+            "- **Site considerations** — Confirm whether changed equipment "
+            "needs rebalance, retest, or updated commissioning records.\n"
+            "- **Documents to cross-check** — See the compare report for "
+            "specific drawing, schedule, and tag follow-ups."
         )
     if task == AiWorkflowTask.TAG_RECONCILIATION_EXPLAINER and "**likely causes**" not in text.lower():
         return (
@@ -1660,6 +1690,26 @@ def _context_digest_for_task(
             ]
         )
 
+    if task == AiWorkflowTask.COMPARE_CHANGE_SUMMARY:
+        summary = _as_mapping(context.get("summary"))
+        equipment_rows = context.get("equipment_airflow_comparison", [])
+        row_count = (
+            len(equipment_rows)
+            if isinstance(equipment_rows, Sequence)
+            and not isinstance(equipment_rows, str | bytes)
+            else 0
+        )
+        return "\n".join(
+            [
+                "Context digest:",
+                f"- Metadata changes: {len(summary.get('metadata_changes', []))}.",
+                f"- Text diff status: {_display_value(summary.get('text_diff_status'))}.",
+                f"- Extracted equipment/airflow rows: {row_count}.",
+                "- If equipment rows are supplied, include every row in the "
+                "Equipment airflow comparison section, including matches.",
+            ]
+        )
+
     return ""
 
 
@@ -1692,6 +1742,17 @@ def _final_output_gate(task: AiWorkflowTask) -> str:
             "- Under Rollback-sensitive actions, list only tag_approve, "
             "pack_generate, or rollback events; write '- None in this "
             "filtered timeline.' when none are present."
+        )
+    if task == AiWorkflowTask.COMPARE_CHANGE_SUMMARY:
+        return (
+            "Final output gate:\n"
+            "- The response must begin exactly with "
+            "'- **Equipment airflow comparison**'.\n"
+            "- Include all five requested sections in order.\n"
+            "- Do not add a title, report heading, greeting, date line, "
+            "or code fence.\n"
+            "- Never invent equipment tags or airflow figures; write TBD "
+            "when a value is unclear."
         )
     return (
         "Final output gate:\n"

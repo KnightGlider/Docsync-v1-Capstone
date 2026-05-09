@@ -343,6 +343,14 @@ opt-in demo seed now covers the full walkthrough dataset including a
 - **Equipment empty-grid dtype fix.** The Equipment Schedule page now gives the
   empty editable grid stable text/number dtypes so Streamlit does not infer
   `tag` as float when a project has zero equipment rows.
+- **Revision Compare AI review enriched.** Compare summary JSON now stores
+  capped left/right extracted text excerpts plus a deterministic
+  `equipment_airflow_comparison` table when text extraction succeeds. The
+  `AI: change summary` prompt now starts with an equipment airflow comparison,
+  includes unchanged matching equipment, then covers what changed, downstream
+  impacts, site checks such as balancing/retest, and documents to cross-check.
+  This remains draft-only and text-extraction-based; scanned/image-only PDFs
+  still require manual review unless OCR is added later.
 
 ## Known Unresolved Spec Questions
 

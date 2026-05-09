@@ -182,28 +182,25 @@ def _render_result(project_id: str) -> None:
         unsafe_allow_html=True,
     )
 
-    preview = _read_preview(compare_id)
+    artifact = _read_compare_artifact(compare_id)
+    preview = (artifact or {}).get("text_diff_preview")
     _render_compare_summary(summary)
 
     left_col, right_col = st.columns([1, 1])
     with left_col:
         _render_metadata_changes(summary)
+        ai_context = _compare_ai_context(compare_id, summary, preview, artifact)
         _ai.render_ai_draft(
             project_id=project_id,
             task=ai_workflow_service.AiWorkflowTask.COMPARE_CHANGE_SUMMARY,
-            context={
-                "compare_id": compare_id,
-                "left": st.session_state.get("cmp_last_left_label", ""),
-                "right": st.session_state.get("cmp_last_right_label", ""),
-                "summary": summary,
-                "text_diff_preview": preview[:4000] if preview else None,
-            },
+            context=ai_context,
             key=f"ai_compare_{compare_id}",
             title="AI: change summary",
-            output_label="Editable change-summary draft",
+            output_label="Editable revision-review draft",
             helper_text=(
-                "Translates the metadata and text-diff into a paste-ready change "
-                "note for the document register reviewer."
+                "Builds an equipment-by-equipment revision review from the "
+                "compare evidence. It remains advisory; consistency checks "
+                "across other documents stay manual."
             ),
         )
         _render_action_register_panel(project_id, compare_id, summary, preview)
@@ -681,8 +678,32 @@ def _parse_iso_date(raw: str) -> date | None:
         return None
 
 
-def _read_preview(compare_id: str) -> str | None:
-    """Read the preview text from summary.json (not carried in CompareResult)."""
+def _compare_ai_context(
+    compare_id: str,
+    summary: dict,
+    preview: str | None,
+    artifact: dict | None,
+) -> dict:
+    """Build the richer compare context used by local AI panels."""
+    artifact = artifact or {}
+    return {
+        "compare_id": compare_id,
+        "left": st.session_state.get("cmp_last_left_label", ""),
+        "right": st.session_state.get("cmp_last_right_label", ""),
+        "left_revision": artifact.get("left"),
+        "right_revision": artifact.get("right"),
+        "summary": summary,
+        "text_diff_preview": preview[:4000] if preview else None,
+        "left_text_excerpt": artifact.get("left_text_excerpt"),
+        "right_text_excerpt": artifact.get("right_text_excerpt"),
+        "equipment_airflow_comparison": artifact.get(
+            "equipment_airflow_comparison", []
+        ),
+    }
+
+
+def _read_compare_artifact(compare_id: str) -> dict | None:
+    """Read summary.json fields not carried in CompareResult."""
     from src.infrastructure.exporters import read_summary_json
     from src.infrastructure.file_store import output_dir
 
@@ -693,7 +714,7 @@ def _read_preview(compare_id: str) -> str | None:
         summary = read_summary_json(summary_path)
     except Exception:  # noqa: BLE001
         return None
-    return summary.get("text_diff_preview")
+    return summary
 
 
 def _offer_downloads(report_path: str, csv_path: str) -> None:

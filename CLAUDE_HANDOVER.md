@@ -164,6 +164,14 @@ Refinement pass focused on Gemma prompt quality and panel UX. Specifically:
   an optional capped scan of supported files under the project base folder.
   `src/ui/project_knowledge.py` provides the page, search-only mode, evidence
   snippets, and local AI answers with `[K#]` citations.
+- **Revision Compare AI review enriched** — compare `summary.json` now stores
+  capped left/right extracted text excerpts plus an
+  `equipment_airflow_comparison` table when text extraction succeeds. The
+  `AI: change summary` output contract now starts with an equipment airflow
+  comparison, keeps unchanged matching equipment visible, then covers what
+  changed, downstream impacts, site checks such as balancing/retest, and
+  documents to cross-check. This is still draft-only and limited to text
+  extraction; scanned/image-only PDFs need manual review unless OCR is added.
 - **Gemma 4 path** — config/docs/UI now default to `gemma4:e4b` for Project
   Knowledge Chat while keeping `gemma3:4b` as a lower-spec fallback via env
   override. The service still uses the configured `LOCAL_AI_MODEL`, so no code

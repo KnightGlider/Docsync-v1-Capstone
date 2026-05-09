@@ -343,6 +343,14 @@ opt-in demo seed now covers the full walkthrough dataset including a
   upload regression, repository guard-clause coverage, and non-AI UI smoke
   regressions for Action Register null due dates and Commissioning project
   attachment isolation.
+- **Revision Compare AI review enriched.** Compare summary JSON now stores
+  capped left/right extracted text excerpts plus a deterministic
+  `equipment_airflow_comparison` table when text extraction succeeds. The
+  `AI: change summary` prompt now starts with an equipment airflow comparison,
+  includes unchanged matching equipment, then covers what changed, downstream
+  impacts, site checks such as balancing/retest, and documents to cross-check.
+  This remains draft-only and text-extraction-based; scanned/image-only PDFs
+  still require manual review unless OCR is added later.
 
 ## Known Unresolved Spec Questions
 

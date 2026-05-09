@@ -88,10 +88,13 @@ def test_status_reports_missing_model(monkeypatch):
 
 def test_chat_posts_non_streaming_payload(monkeypatch):
     _enable_ai(monkeypatch)
-    seen: dict = {}
+    seen: dict = {"urls": []}
 
     def fake_urlopen(req, timeout):  # noqa: ARG001
-        seen["url"] = req.full_url
+        seen["urls"].append(req.full_url)
+        if req.full_url == "http://localhost:11434/api/tags":
+            return _FakeResponse({"models": [{"name": "gemma3:4b"}]})
+        assert req.full_url == "http://localhost:11434/api/chat"
         seen["payload"] = json.loads(req.data.decode("utf-8"))
         return _FakeResponse(
             {"message": {"role": "assistant", "content": "Use the audit log."}}
@@ -105,7 +108,10 @@ def test_chat_posts_non_streaming_payload(monkeypatch):
     )
 
     assert response.content == "Use the audit log."
-    assert seen["url"] == "http://localhost:11434/api/chat"
+    assert seen["urls"] == [
+        "http://localhost:11434/api/tags",
+        "http://localhost:11434/api/chat",
+    ]
     assert seen["payload"]["model"] == "gemma3:4b"
     assert seen["payload"]["stream"] is False
     assert seen["payload"]["options"]["temperature"] == 0.1

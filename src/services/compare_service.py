@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import difflib
 import json
+import re
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -64,7 +65,18 @@ from src.services import audit_service
 log = get_logger(__name__)
 
 _TEXT_DIFF_PREVIEW_LINES = 200
+_TEXT_EXCERPT_CHARS = 12000
 _META_FIELDS = ("title", "revision", "status", "issue_date", "level", "discipline")
+_EQUIPMENT_TAG_RE = re.compile(
+    r"\b(?:AHU|FCU|VAV|CAV|FAN|EF|SF|RAF|OAF|FAHU|MAU|PAC|AC|CU|CH|CT|PMP|PUMP|"
+    r"DMP|VCD|FD|SD|BMS|HEX|ERV|HRV)(?=[A-Z0-9_/-]*\d)[A-Z0-9]*"
+    r"(?:[-_/][A-Z0-9]+)*\b",
+    re.IGNORECASE,
+)
+_AIRFLOW_RE = re.compile(
+    r"\b\d{1,3}(?:,\d{3})*(?:\.\d+)?\s*(?:L/S|LPS|M3/S|M³/S|CFM)\b",
+    re.IGNORECASE,
+)
 
 
 def _now_iso_utc() -> str:
@@ -156,14 +168,26 @@ def _metadata_changes(
 
 def _text_diff(
     left_path: str, right_path: str, left_label: str, right_label: str
-) -> tuple[TextDiffStatus, str | None, str | None, int | None]:
-    """Return (status, reason, preview, likely_changed_sections).
+) -> tuple[
+    TextDiffStatus,
+    str | None,
+    str | None,
+    int | None,
+    str | None,
+    str | None,
+    list[dict[str, str]],
+]:
+    """Return diff status plus AI/reviewer context.
 
     Extraction failures collapse to SKIPPED with a combined reason so the compare
     output is always renderable (FR-4.4 / AT-10).
     """
     left_text, left_status, left_reason = pdf_tools.extract_text(left_path)
     right_text, right_status, right_reason = pdf_tools.extract_text(right_path)
+    left_excerpt = _limit_text(left_text) if left_status == TextDiffStatus.COMPLETED else None
+    right_excerpt = (
+        _limit_text(right_text) if right_status == TextDiffStatus.COMPLETED else None
+    )
 
     if left_status != TextDiffStatus.COMPLETED or right_status != TextDiffStatus.COMPLETED:
         reasons = []
@@ -171,7 +195,15 @@ def _text_diff(
             reasons.append(f"left: {left_reason or left_status.value}")
         if right_status != TextDiffStatus.COMPLETED:
             reasons.append(f"right: {right_reason or right_status.value}")
-        return TextDiffStatus.SKIPPED, "; ".join(reasons), None, None
+        return (
+            TextDiffStatus.SKIPPED,
+            "; ".join(reasons),
+            None,
+            None,
+            left_excerpt,
+            right_excerpt,
+            [],
+        )
 
     left_lines = left_text.splitlines()
     right_lines = right_text.splitlines()
@@ -187,7 +219,96 @@ def _text_diff(
     preview = "\n".join(diff_lines[:_TEXT_DIFF_PREVIEW_LINES])
     if len(diff_lines) > _TEXT_DIFF_PREVIEW_LINES:
         preview += "\n… (truncated)"
-    return TextDiffStatus.COMPLETED, None, preview, likely
+    equipment_comparison = _equipment_airflow_comparison(left_text, right_text)
+    return (
+        TextDiffStatus.COMPLETED,
+        None,
+        preview,
+        likely,
+        left_excerpt,
+        right_excerpt,
+        equipment_comparison,
+    )
+
+
+def _limit_text(text: str, limit: int = _TEXT_EXCERPT_CHARS) -> str:
+    if len(text) <= limit:
+        return text
+    return text[:limit].rstrip() + "\n[truncated]"
+
+
+def _clean_tag(raw: str) -> str:
+    return raw.strip(".,;:()[]{}").upper().replace("_", "-")
+
+
+def _normalise_airflow(raw: str) -> str:
+    return " ".join(raw.upper().replace("LPS", "L/S").split())
+
+
+def _extract_equipment_airflows(text: str) -> dict[str, dict[str, Any]]:
+    lines = [line.strip() for line in text.splitlines()]
+    found: dict[str, dict[str, Any]] = {}
+    for idx, line in enumerate(lines):
+        if not line:
+            continue
+        tags = [_clean_tag(match.group(0)) for match in _EQUIPMENT_TAG_RE.finditer(line)]
+        if not tags:
+            continue
+        window = " ".join(lines[idx : min(idx + 3, len(lines))])
+        same_line_airflows = [
+            _normalise_airflow(match.group(0)) for match in _AIRFLOW_RE.finditer(line)
+        ]
+        nearby_airflows = [
+            _normalise_airflow(match.group(0)) for match in _AIRFLOW_RE.finditer(window)
+        ]
+        airflows = same_line_airflows or nearby_airflows
+        evidence = window[:240]
+        for tag in tags:
+            row = found.setdefault(tag, {"airflows": [], "evidence": []})
+            for airflow in airflows:
+                if airflow not in row["airflows"]:
+                    row["airflows"].append(airflow)
+            if evidence and evidence not in row["evidence"]:
+                row["evidence"].append(evidence)
+    return found
+
+
+def _equipment_airflow_comparison(left_text: str, right_text: str) -> list[dict[str, str]]:
+    left = _extract_equipment_airflows(left_text)
+    right = _extract_equipment_airflows(right_text)
+    rows: list[dict[str, str]] = []
+    for tag in sorted(set(left) | set(right)):
+        left_airflows = left.get(tag, {}).get("airflows", [])
+        right_airflows = right.get(tag, {}).get("airflows", [])
+        left_value = "; ".join(left_airflows) if left_airflows else "TBD"
+        right_value = "; ".join(right_airflows) if right_airflows else "TBD"
+        if tag not in left:
+            status = "missing_in_left"
+            comment = "Tag appears only in the right revision text."
+        elif tag not in right:
+            status = "missing_in_right"
+            comment = "Tag appears only in the left revision text."
+        elif left_airflows and right_airflows and left_airflows == right_airflows:
+            status = "matches"
+            comment = "Airflow value appears unchanged in extracted text."
+        elif left_airflows and right_airflows:
+            status = "changed"
+            comment = "Airflow value differs between revisions."
+        else:
+            status = "needs_review"
+            comment = "Tag appears in both revisions but airflow value is not clear."
+        rows.append(
+            {
+                "equipment_tag": tag,
+                "left_airflow": left_value,
+                "right_airflow": right_value,
+                "status": status,
+                "comment": comment,
+                "left_evidence": " | ".join(left.get(tag, {}).get("evidence", [])[:2]),
+                "right_evidence": " | ".join(right.get(tag, {}).get("evidence", [])[:2]),
+            }
+        )
+    return rows
 
 
 # --- public API -----------------------------------------------------------
@@ -256,7 +377,15 @@ def compare_versions(
         )
 
         if req.include_text_diff:
-            status, reason, preview, likely = _text_diff(
+            (
+                status,
+                reason,
+                preview,
+                likely,
+                left_text_excerpt,
+                right_text_excerpt,
+                equipment_airflow_comparison,
+            ) = _text_diff(
                 left_d["stored_path"],
                 right_d["stored_path"],
                 _label(left_v, left_d),
@@ -267,6 +396,9 @@ def compare_versions(
             reason = "Text diff disabled by caller."
             preview = None
             likely = None
+            left_text_excerpt = None
+            right_text_excerpt = None
+            equipment_airflow_comparison = []
 
         # B3 FIX: compute summary.json content in memory; write AFTER commit.
         # The summary path is deterministic from compare_id, so the DB row
@@ -294,6 +426,9 @@ def compare_versions(
             "text_diff_status": status.value,
             "text_diff_reason": reason,
             "text_diff_preview": preview,
+            "left_text_excerpt": left_text_excerpt,
+            "right_text_excerpt": right_text_excerpt,
+            "equipment_airflow_comparison": equipment_airflow_comparison,
             "likely_changed_sections": likely,
         }
         summary_text = json.dumps(

@@ -97,8 +97,9 @@ from the supplied context.
   gap/risk scan, priority ranking, and HVAC scope extraction. Gap/risk rows can
   pre-fill an RFI draft or Action Register create form; priority only saves when
   the user clicks **Apply priority to register**.
-- Revision Compare — **AI: change summary**: drafts risk bullets, changed-section
-  themes, and next actions after a compare run.
+- Revision Compare — **AI: change summary**: drafts an equipment-by-equipment
+  revision review after a compare run, including extracted airflow side-by-side
+  values, change impacts, site considerations, and documents to cross-check.
 - Revision Compare — **AI: schedule impact predictor**: classifies likely
   programme impact from a compare result as Low/Medium/High/Requires Review.
 - Tag Reconciliation — **AI: mismatch explainer**: drafts likely causes,

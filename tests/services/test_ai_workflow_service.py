@@ -57,6 +57,41 @@ def test_build_messages_are_task_specific():
     assert "Return Markdown" in messages[1]["content"]
 
 
+def test_compare_change_summary_prompt_requires_equipment_review_table():
+    messages = ai_workflow_service.build_messages(
+        ai_workflow_service.AiWorkflowTask.COMPARE_CHANGE_SUMMARY,
+        {
+            "summary": {
+                "metadata_changes": [],
+                "text_diff_status": "completed",
+            },
+            "equipment_airflow_comparison": [
+                {
+                    "equipment_tag": "AHU-L03-01",
+                    "left_airflow": "1,200 L/S",
+                    "right_airflow": "1,450 L/S",
+                    "status": "changed",
+                },
+                {
+                    "equipment_tag": "FCU-L03-01",
+                    "left_airflow": "220 L/S",
+                    "right_airflow": "220 L/S",
+                    "status": "matches",
+                },
+            ],
+        },
+    )
+
+    user = messages[1]["content"]
+    assert "**Equipment airflow comparison**" in user
+    assert "Do not omit unchanged equipment" in user
+    assert "TAB/balancing" in user
+    assert "rebalance/retest" in user
+    assert "Extracted equipment/airflow rows: 2" in user
+    assert "AHU-L03-01" in user
+    assert "FCU-L03-01" in user
+
+
 def test_system_prompt_locks_in_draft_only_contract():
     """The system prompt must keep the rails that protect the draft-only
     contract: no fabricated IDs/dates/dollars, no fake save claims, AU
@@ -388,7 +423,9 @@ def test_compare_change_summary_fallback_on_malformed_output(monkeypatch, projec
         project_id, {"metadata_changes": [], "text_diff_status": "skipped"}, actor="qa"
     )
     assert _GARBAGE not in result.content
+    assert "**Equipment airflow comparison**" in result.content
     assert "**What changed**" in result.content
+    assert "**Site considerations**" in result.content
 
 
 def test_tag_reconciliation_explainer_fallback_on_malformed_output(monkeypatch, project_id):

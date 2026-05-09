@@ -188,6 +188,50 @@ def test_text_diff_completed_when_both_pdfs_extractable(project_id, monkeypatch)
     assert (result.summary.likely_changed_sections or 0) >= 1
 
 
+def test_compare_summary_json_includes_equipment_airflow_context(project_id, monkeypatch):
+    left_id, right_id = _two_family_versions(project_id)
+    _patch_extract(
+        monkeypatch,
+        {
+            "RevA": (
+                "General fan note without an equipment number\n"
+                "AHU-L03-01 supply air 1,200 L/s\n"
+                "FCU-L03-01 supply air 220 L/s",
+                TextDiffStatus.COMPLETED,
+                None,
+            ),
+            "RevB": (
+                "General fan note without an equipment number\n"
+                "AHU-L03-01 supply air 1,450 L/s\n"
+                "FCU-L03-01 supply air 220 L/s",
+                TextDiffStatus.COMPLETED,
+                None,
+            ),
+        },
+    )
+
+    result = compare_service.compare_versions(
+        project_id,
+        CompareRequest(left_version_id=left_id, right_version_id=right_id),
+    )
+
+    from src.infrastructure.exporters import read_summary_json
+    from src.infrastructure.file_store import output_dir
+
+    summary = read_summary_json(output_dir("compare", result.compare_id) / "summary.json")
+    rows = {
+        row["equipment_tag"]: row
+        for row in summary["equipment_airflow_comparison"]
+    }
+
+    assert "left_text_excerpt" in summary
+    assert rows["AHU-L03-01"]["left_airflow"] == "1,200 L/S"
+    assert rows["AHU-L03-01"]["right_airflow"] == "1,450 L/S"
+    assert rows["AHU-L03-01"]["status"] == "changed"
+    assert rows["FCU-L03-01"]["status"] == "matches"
+    assert "FAN" not in rows
+
+
 # ---------- FR-4.4 + AT-10 crash-proof on bad PDFs ------------------------
 
 
