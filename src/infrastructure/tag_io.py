@@ -221,20 +221,25 @@ def read_tag_excel(path: str | Path) -> tuple[list[str], dict[str, Any]]:
             f"Could not read Excel file {p.name}: {exc}", {"path": str(p)}
         ) from exc
 
-    col_map = {col.strip().lower().replace(" ", "_"): col for col in df.columns}
+    col_map = {
+        str(col).strip().lower().replace(" ", "_"): (idx, col)
+        for idx, col in enumerate(df.columns)
+    }
 
     tag_col: str | None = None
-    for normalised, original in col_map.items():
+    tag_col_idx: int | None = None
+    for normalised, (idx, original) in col_map.items():
         if normalised in tag_headers:
-            tag_col = original
+            tag_col = str(original)
+            tag_col_idx = idx
             break
 
     seen: set[str] = set()
     out: list[str] = []
     bad_rows: list[int] = []
 
-    if tag_col:
-        for row_idx, val in enumerate(df[tag_col], start=2):
+    if tag_col_idx is not None:
+        for row_idx, val in enumerate(df.iloc[:, tag_col_idx], start=2):
             raw = str(val).strip() if val and str(val) != "nan" else ""
             if not raw:
                 bad_rows.append(row_idx)
@@ -246,9 +251,11 @@ def read_tag_excel(path: str | Path) -> tuple[list[str], dict[str, Any]]:
                     seen.add(tag)
                     out.append(tag)
     else:
-        str_cols = [c for c in df.columns if df[c].dtype == object]
-        for col in str_cols:
-            for val in df[col].dropna():
+        for col_idx in range(len(df.columns)):
+            series = df.iloc[:, col_idx]
+            if series.dtype != object and not pd.api.types.is_string_dtype(series):
+                continue
+            for val in series.dropna():
                 for match in tag_re.finditer(str(val)):
                     tag = match.group(1).strip()
                     if len(tag) >= 4 and tag not in seen:

@@ -161,6 +161,24 @@ def test_read_tag_excel_fallback_scan(tmp_path):
     assert info["tag_column_found"] is None
 
 
+def test_read_tag_excel_fallback_handles_duplicate_headers(tmp_path):
+    """Duplicate headers make df[name] return a DataFrame; parser uses positions."""
+    xl = tmp_path / "schedule.xlsx"
+    _write_xlsx(
+        xl,
+        ["Description", "Description"],
+        [["AHU-L03-01 supply unit", "FCU-01-01 coil"]],
+    )
+
+    from src.infrastructure.tag_io import read_tag_excel
+
+    tags, info = read_tag_excel(xl)
+
+    assert "AHU-L03-01" in tags
+    assert "FCU-01-01" in tags
+    assert info["tag_column_found"] is None
+
+
 def test_read_tag_excel_missing_file():
     from src.domain.errors import CsvParseError
     from src.infrastructure.tag_io import read_tag_excel
