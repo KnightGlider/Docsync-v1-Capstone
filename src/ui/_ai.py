@@ -53,8 +53,8 @@ def gemini_setup_commands() -> None:
 $env:AI_BACKEND = "gemini"
 $env:GEMINI_API_KEY = "AIza..."   # your Gemini API key
 
-# Optional: override the model (default is gemini-2.0-flash, free tier)
-# $env:GEMINI_MODEL = "gemini-1.5-flash"
+# Optional: override the model (default is gemini-1.5-flash, free tier)
+# $env:GEMINI_MODEL = "gemini-2.0-flash"
 
 # Then start the app:
 python -m streamlit run app.py""",

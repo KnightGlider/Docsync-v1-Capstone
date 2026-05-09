@@ -105,8 +105,13 @@ def chat(
             raw_body = response.read().decode("utf-8")
     except HTTPError as exc:
         detail = exc.read().decode("utf-8", errors="replace")
+        # Surface Gemini's error message so the user can diagnose the issue.
+        try:
+            err_msg = json.loads(detail).get("error", {}).get("message", detail)
+        except (json.JSONDecodeError, AttributeError):
+            err_msg = detail
         raise LocalAiUnavailableError(
-            f"Gemini API returned HTTP {exc.code}.",
+            f"Gemini API returned HTTP {exc.code}: {err_msg[:300]}",
             {"url": url, "detail": detail},
         ) from exc
     except (TimeoutError, URLError, OSError) as exc:
