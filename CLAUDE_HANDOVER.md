@@ -172,6 +172,12 @@ Refinement pass focused on Gemma prompt quality and panel UX. Specifically:
   changed, downstream impacts, site checks such as balancing/retest, and
   documents to cross-check. This is still draft-only and limited to text
   extraction; scanned/image-only PDFs need manual review unless OCR is added.
+- **Revision Compare AI output rendered as structured UI** — the Compare page
+  now renders extracted equipment/airflow evidence as a coloured table with
+  Match/Changed/Needs review/Missing counts. Gemma's narrative impact notes are
+  rendered as compact cards; the raw draft is collapsed into an expander for
+  editing. This avoids exposing messy model-generated pipe tables as the
+  primary reviewer view.
 - **Gemma 4 path** — config/docs/UI now default to `gemma4:e4b` for Project
   Knowledge Chat while keeping `gemma3:4b` as a lower-spec fallback via env
   override. The service still uses the configured `LOCAL_AI_MODEL`, so no code

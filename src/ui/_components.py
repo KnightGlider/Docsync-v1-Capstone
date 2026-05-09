@@ -856,6 +856,142 @@ def render_theme() -> None:
             color: var(--ds-muted);
         }
 
+        .ds-ai-review-stats {
+            display: grid;
+            grid-template-columns: repeat(4, minmax(0, 1fr));
+            gap: .55rem;
+            margin: .72rem 0 .75rem;
+        }
+
+        .ds-ai-review-stat {
+            border: 1px solid var(--ds-line);
+            border-radius: var(--ds-radius-sm);
+            background: rgba(255,255,255,.82);
+            padding: .52rem .62rem;
+        }
+
+        .ds-ai-review-stat strong {
+            display: block;
+            color: var(--ds-ink);
+            font-size: 1.08rem;
+            line-height: 1.08;
+            margin-bottom: .1rem;
+        }
+
+        .ds-ai-review-stat span {
+            color: var(--ds-faint);
+            font-size: .64rem;
+            font-weight: 820;
+            letter-spacing: .07em;
+            text-transform: uppercase;
+        }
+
+        .ds-ai-compare-table-wrap {
+            border: 1px solid var(--ds-line);
+            border-radius: var(--ds-radius);
+            background: rgba(255,255,255,.9);
+            overflow-x: auto;
+            box-shadow: 0 12px 28px rgba(18,50,74,.055);
+            margin: .45rem 0 .85rem;
+        }
+
+        .ds-ai-compare-table {
+            border-collapse: collapse;
+            width: 100%;
+            min-width: 760px;
+            font-size: .78rem;
+        }
+
+        .ds-ai-compare-table th {
+            background: #f2f6f9;
+            color: #43566b;
+            font-size: .64rem;
+            letter-spacing: .07em;
+            text-transform: uppercase;
+            text-align: left;
+            padding: .58rem .62rem;
+            border-bottom: 1px solid var(--ds-line);
+            white-space: nowrap;
+        }
+
+        .ds-ai-compare-table td {
+            padding: .55rem .62rem;
+            border-bottom: 1px solid rgba(217,224,231,.72);
+            color: var(--ds-ink);
+            vertical-align: top;
+        }
+
+        .ds-ai-compare-table tr:last-child td {
+            border-bottom: 0;
+        }
+
+        .ds-ai-compare-table tr.match td {
+            background: rgba(47,143,91,.07);
+        }
+
+        .ds-ai-compare-table tr.changed td {
+            background: rgba(199,71,53,.08);
+        }
+
+        .ds-ai-compare-table tr.needs-review td,
+        .ds-ai-compare-table tr.missing td {
+            background: rgba(217,149,33,.10);
+        }
+
+        .ds-ai-status-pill {
+            display: inline-flex;
+            align-items: center;
+            border-radius: 999px;
+            font-size: .66rem;
+            font-weight: 820;
+            padding: .18rem .48rem;
+            white-space: nowrap;
+        }
+
+        .ds-ai-status-pill.match {
+            background: #DCF3E5;
+            color: #246B43;
+        }
+
+        .ds-ai-status-pill.changed {
+            background: #FBE1DC;
+            color: #9B2D20;
+        }
+
+        .ds-ai-status-pill.needs-review,
+        .ds-ai-status-pill.missing {
+            background: #FFF1D2;
+            color: #90610C;
+        }
+
+        .ds-ai-note-grid {
+            display: grid;
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+            gap: .65rem;
+            margin-top: .75rem;
+        }
+
+        .ds-ai-note-card {
+            border: 1px solid var(--ds-line);
+            border-radius: var(--ds-radius);
+            background: rgba(255,255,255,.86);
+            padding: .72rem .78rem;
+            min-height: 112px;
+        }
+
+        .ds-ai-note-card h4 {
+            color: var(--ds-ink);
+            font-size: .84rem;
+            line-height: 1.2;
+            margin: 0 0 .4rem;
+        }
+
+        .ds-ai-note-card div {
+            color: var(--ds-muted);
+            font-size: .8rem;
+            line-height: 1.45;
+        }
+
         .ds-stepper {
             display: grid;
             grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -1522,6 +1658,11 @@ def render_theme() -> None:
             }
 
             .ds-compare-summary {
+                grid-template-columns: 1fr;
+            }
+
+            .ds-ai-review-stats,
+            .ds-ai-note-grid {
                 grid-template-columns: 1fr;
             }
 

@@ -351,6 +351,12 @@ opt-in demo seed now covers the full walkthrough dataset including a
   impacts, site checks such as balancing/retest, and documents to cross-check.
   This remains draft-only and text-extraction-based; scanned/image-only PDFs
   still require manual review unless OCR is added later.
+- **Revision Compare AI output rendered as structured UI.** The `AI: change
+  summary` page panel no longer shows Gemma's equipment comparison as a raw
+  editable pipe-table. The app renders extracted equipment/airflow evidence in
+  a coloured table with Match/Changed/Needs review/Missing counts, then shows
+  Gemma's impact notes in compact cards with the raw draft collapsed for editing.
+  Smoke-tested in `tests/ui/test_compare_ai_panel.py`.
 
 ## Known Unresolved Spec Questions
 

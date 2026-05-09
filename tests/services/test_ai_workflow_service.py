@@ -84,7 +84,8 @@ def test_compare_change_summary_prompt_requires_equipment_review_table():
 
     user = messages[1]["content"]
     assert "**Equipment airflow comparison**" in user
-    assert "Do not omit unchanged equipment" in user
+    assert "do not recreate a Markdown pipe table" in user
+    assert "colour-coded equipment table" in user
     assert "TAB/balancing" in user
     assert "rebalance/retest" in user
     assert "Extracted equipment/airflow rows: 2" in user

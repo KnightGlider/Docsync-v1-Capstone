@@ -15,9 +15,11 @@ never auto-saved by the AI.
 
 from __future__ import annotations
 
+import re
 from datetime import date
 from html import escape
 from pathlib import Path
+from typing import Any
 
 import pandas as pd
 import streamlit as st
@@ -190,19 +192,7 @@ def _render_result(project_id: str) -> None:
     with left_col:
         _render_metadata_changes(summary)
         ai_context = _compare_ai_context(compare_id, summary, preview, artifact)
-        _ai.render_ai_draft(
-            project_id=project_id,
-            task=ai_workflow_service.AiWorkflowTask.COMPARE_CHANGE_SUMMARY,
-            context=ai_context,
-            key=f"ai_compare_{compare_id}",
-            title="AI: change summary",
-            output_label="Editable revision-review draft",
-            helper_text=(
-                "Builds an equipment-by-equipment revision review from the "
-                "compare evidence. It remains advisory; consistency checks "
-                "across other documents stay manual."
-            ),
-        )
+        _render_compare_review_panel(project_id, compare_id, ai_context)
         _render_action_register_panel(project_id, compare_id, summary, preview)
     with right_col:
         _render_text_diff(summary, preview)
@@ -329,6 +319,315 @@ def _render_diff_lines(preview: str) -> None:
         "<div class='ds-diff-lines'>" + "".join(rendered) + "</div>",
         unsafe_allow_html=True,
     )
+
+
+def _render_compare_review_panel(
+    project_id: str,
+    compare_id: str,
+    context: dict[str, Any],
+) -> None:
+    """Render the compare AI result as structured review UI, not raw text."""
+    state_key = f"ai_compare_{compare_id}"
+    rows = _normalise_equipment_rows(
+        context.get("equipment_airflow_comparison") or []
+    )
+
+    with st.container(border=True):
+        st.markdown(
+            "<span class='ds-badge' style='background:#EAF1F7;color:#1E466D'>"
+            "Local AI · draft only</span>",
+            unsafe_allow_html=True,
+        )
+        st.markdown("**AI: change summary**")
+        st.caption(
+            "Structured revision review for quick scanning. The equipment "
+            "table is rendered from extracted compare evidence; Gemma adds "
+            "draft impact notes for human review."
+        )
+
+        _render_equipment_review(rows)
+
+        ready = _ai.render_ai_status(compact=True)
+        if not ready:
+            return
+
+        has_draft = bool(st.session_state.get(state_key))
+        col_generate, col_clear = st.columns([2, 1])
+        run = col_generate.button(
+            "Regenerate impact notes" if has_draft else "Generate impact notes",
+            key=f"{state_key}_generate",
+            use_container_width=True,
+        )
+        clear = col_clear.button(
+            "Clear",
+            key=f"{state_key}_clear",
+            disabled=not has_draft,
+            use_container_width=True,
+        )
+        if clear:
+            _clear_compare_ai_state(state_key)
+            st.rerun()
+
+        if run:
+            try:
+                with st.spinner(f"Asking {config.settings.local_ai_model}..."):
+                    result = ai_workflow_service.compare_change_summary(
+                        project_id,
+                        context,
+                        actor=config.settings.default_actor,
+                    )
+            except AppError as exc:
+                st.error(exc.message)
+                return
+            except Exception as exc:  # noqa: BLE001
+                st.error(f"Unexpected local AI error: {exc}")
+                return
+
+            st.session_state[state_key] = result.content
+            st.session_state[f"{state_key}_audit_id"] = result.audit_id
+            st.session_state[f"{state_key}_model"] = result.model
+            st.toast(
+                "Impact notes generated. Review before using them. Only an "
+                "`ai_assist` audit row was written."
+            )
+
+        draft = st.session_state.get(state_key)
+        if not draft:
+            st.caption(
+                "Press Generate impact notes for downstream effects, site "
+                "checks, and document cross-checks. Nothing is saved by AI."
+            )
+            st.markdown("<div class='ds-ai-shimmer'></div>", unsafe_allow_html=True)
+            return
+
+        _render_compare_note_sections(str(draft))
+        meta = []
+        if st.session_state.get(f"{state_key}_model"):
+            meta.append(f"model `{st.session_state[f'{state_key}_model']}`")
+        if st.session_state.get(f"{state_key}_audit_id"):
+            meta.append(f"audit `{st.session_state[f'{state_key}_audit_id']}`")
+        if meta:
+            st.caption("AI draft only — no records or files saved: " + " · ".join(meta))
+
+        with st.expander("Raw editable AI draft", expanded=False):
+            edited = st.text_area(
+                "Raw draft text",
+                value=str(draft),
+                height=220,
+                key=f"{state_key}_editor",
+            )
+            st.session_state[state_key] = edited
+
+
+def _render_equipment_review(rows: list[dict[str, str]]) -> None:
+    if not rows:
+        st.info(
+            "No equipment/airflow rows were extracted from the compare text. "
+            "If this is a scanned or image-only schematic, review it manually.",
+        )
+        return
+
+    counts = _equipment_status_counts(rows)
+    st.markdown(
+        f"""
+        <div class="ds-ai-review-stats">
+            <div class="ds-ai-review-stat"><strong>{counts["match"]}</strong><span>Match</span></div>
+            <div class="ds-ai-review-stat"><strong>{counts["changed"]}</strong><span>Changed</span></div>
+            <div class="ds-ai-review-stat"><strong>{counts["needs-review"]}</strong><span>Needs review</span></div>
+            <div class="ds-ai-review-stat"><strong>{counts["missing"]}</strong><span>Missing</span></div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+    rendered_rows = []
+    for row in rows:
+        status_class = row["status_class"]
+        rendered_rows.append(
+            "<tr class='{status_class}'>"
+            "<td><strong>{tag}</strong></td>"
+            "<td>{left}</td>"
+            "<td>{right}</td>"
+            "<td><span class='ds-ai-status-pill {status_class}'>{status}</span></td>"
+            "<td>{comment}</td>"
+            "</tr>".format(
+                status_class=status_class,
+                tag=escape(row["equipment_tag"]),
+                left=escape(row["left_airflow"]),
+                right=escape(row["right_airflow"]),
+                status=escape(row["status_label"]),
+                comment=escape(row["comment"]),
+            )
+        )
+    st.markdown(
+        """
+        <div class="ds-ai-compare-table-wrap">
+            <table class="ds-ai-compare-table">
+                <thead>
+                    <tr>
+                        <th>Equipment</th>
+                        <th>Left revision</th>
+                        <th>Right revision</th>
+                        <th>Status</th>
+                        <th>Reviewer note</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {rows}
+                </tbody>
+            </table>
+        </div>
+        """.format(rows="".join(rendered_rows)),
+        unsafe_allow_html=True,
+    )
+
+
+def _normalise_equipment_rows(raw_rows: list[dict[str, Any]]) -> list[dict[str, str]]:
+    rows: list[dict[str, str]] = []
+    for raw in raw_rows:
+        if not isinstance(raw, dict):
+            continue
+        status_class, status_label = _normalise_compare_status(raw.get("status"))
+        rows.append(
+            {
+                "equipment_tag": str(raw.get("equipment_tag") or "TBD"),
+                "left_airflow": str(raw.get("left_airflow") or "TBD"),
+                "right_airflow": str(raw.get("right_airflow") or "TBD"),
+                "status_class": status_class,
+                "status_label": status_label,
+                "comment": str(raw.get("comment") or ""),
+            }
+        )
+    return rows
+
+
+def _normalise_compare_status(raw: Any) -> tuple[str, str]:
+    value = str(raw or "").strip().lower().replace("_", "-").replace(" ", "-")
+    if value in {"match", "matches", "matched"}:
+        return "match", "Match"
+    if value in {"changed", "change", "different", "mismatch"}:
+        return "changed", "Changed"
+    if value in {"missing", "missing-in-left", "missing-in-right", "added", "removed"}:
+        return "missing", "Missing"
+    return "needs-review", "Needs review"
+
+
+def _equipment_status_counts(rows: list[dict[str, str]]) -> dict[str, int]:
+    counts = {"match": 0, "changed": 0, "needs-review": 0, "missing": 0}
+    for row in rows:
+        counts[row["status_class"]] = counts.get(row["status_class"], 0) + 1
+    return counts
+
+
+def _render_compare_note_sections(content: str) -> None:
+    sections = _extract_compare_note_sections(content)
+    wanted = [
+        "What changed",
+        "What this could affect",
+        "Site considerations",
+        "Documents to cross-check",
+    ]
+    cards = []
+    for title in wanted:
+        body = sections.get(title, "").strip()
+        if not body:
+            continue
+        cards.append(
+            f"<div class='ds-ai-note-card'><h4>{escape(title)}</h4>"
+            f"<div>{_markdownish_to_html(body)}</div></div>"
+        )
+    if not cards:
+        cleaned = _strip_markdown_tables(content).strip()
+        if cleaned:
+            cards.append(
+                "<div class='ds-ai-note-card'><h4>AI notes</h4>"
+                f"<div>{_markdownish_to_html(cleaned)}</div></div>"
+            )
+    if cards:
+        st.markdown(
+            "<div class='ds-ai-note-grid'>" + "".join(cards) + "</div>",
+            unsafe_allow_html=True,
+        )
+
+
+def _extract_compare_note_sections(content: str) -> dict[str, str]:
+    headings = {
+        "equipment airflow comparison": "Equipment airflow comparison",
+        "what changed": "What changed",
+        "what this could affect": "What this could affect",
+        "site considerations": "Site considerations",
+        "documents to cross-check": "Documents to cross-check",
+        "documents and tags to re-check": "Documents to cross-check",
+    }
+    sections: dict[str, list[str]] = {}
+    current: str | None = None
+    for line in content.splitlines():
+        stripped = line.strip()
+        heading = _normalise_ai_heading(stripped)
+        if heading in headings:
+            current = headings[heading]
+            sections.setdefault(current, [])
+            remainder = _heading_remainder(stripped)
+            if remainder:
+                sections[current].append(remainder)
+            continue
+        if current:
+            sections.setdefault(current, []).append(line)
+    return {
+        key: _strip_markdown_tables("\n".join(value)).strip()
+        for key, value in sections.items()
+        if key != "Equipment airflow comparison"
+    }
+
+
+def _normalise_ai_heading(line: str) -> str:
+    cleaned = line.lstrip("-# ").strip()
+    match = re.match(r"\*\*(.+?)\*\*", cleaned)
+    if match:
+        cleaned = match.group(1)
+    else:
+        cleaned = cleaned.split("—", 1)[0].split(":", 1)[0]
+    return cleaned.strip().lower()
+
+
+def _heading_remainder(line: str) -> str:
+    if "—" in line:
+        return line.split("—", 1)[1].strip()
+    return ""
+
+
+def _strip_markdown_tables(content: str) -> str:
+    kept = []
+    for line in content.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("|"):
+            continue
+        if re.fullmatch(r"[-:| ]{3,}", stripped):
+            continue
+        kept.append(line)
+    return "\n".join(kept)
+
+
+def _markdownish_to_html(content: str) -> str:
+    items = []
+    paragraphs = []
+    for raw in content.splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        line = re.sub(r"^\s*[-*]\s+", "", line)
+        line = line.replace("**", "")
+        if raw.strip().startswith(("-", "*")):
+            items.append(f"<li>{escape(line)}</li>")
+        else:
+            paragraphs.append(f"<p>{escape(line)}</p>")
+    if items:
+        return "<ul>" + "".join(items) + "</ul>" + "".join(paragraphs)
+    return "".join(paragraphs)
+
+
+def _clear_compare_ai_state(key: str) -> None:
+    for suffix in ("", "_editor", "_audit_id", "_model"):
+        st.session_state.pop(f"{key}{suffix}", None)
 
 
 def _render_action_register_panel(
