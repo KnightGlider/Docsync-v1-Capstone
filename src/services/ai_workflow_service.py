@@ -63,7 +63,7 @@ _DOCUMENT_TASKS = {
     AiWorkflowTask.HVAC_SCOPE_EXTRACT,
     AiWorkflowTask.TENDER_QUOTE_COMPLIANCE,
 }
-_DOCUMENT_NUM_CTX = 32768  # 32k tokens — fits large specs without OOM on 4B models
+_DOCUMENT_NUM_CTX = 16384  # 16k tokens — double default, avoids OOM on modest hardware
 
 
 @dataclass(frozen=True)

@@ -402,7 +402,7 @@ def _render_document_analysis_panel(project_id: str, doc) -> None:
             _render_hvac_scope_panel(project_id, doc, context, ready)
 
 
-_DOC_TEXT_CHAR_LIMIT = 24_000  # ~6k tokens — leaves room for prompt + JSON overhead
+_DOC_TEXT_CHAR_LIMIT = 10_000  # ~2.5k tokens — conservative limit for 8k ctx window
 
 
 def _document_analysis_context(doc) -> dict[str, Any]:
