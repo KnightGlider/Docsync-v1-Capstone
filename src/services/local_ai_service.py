@@ -168,7 +168,13 @@ def check_status() -> LocalAiStatus:
         if model.get("name")
     )
     wanted = config.settings.local_ai_model
-    if wanted not in installed:
+    # Ollama stores models with full quantisation tags (e.g. gemma3:12b-it-q4_K_M).
+    # Accept an exact match OR any installed name that starts with the configured
+    # name (prefix match), so "gemma3:12b" finds "gemma3:12b-it-q4_K_M".
+    matched = wanted if wanted in installed else next(
+        (name for name in installed if name.startswith(wanted)), None
+    )
+    if matched is None:
         return LocalAiStatus(
             enabled=True,
             available=False,
@@ -181,7 +187,7 @@ def check_status() -> LocalAiStatus:
         enabled=True,
         available=True,
         base_url=config.settings.local_ai_base_url,
-        model=wanted,
+        model=matched,
         installed_models=installed,
         message="Local AI is ready.",
     )
@@ -220,7 +226,11 @@ def chat(
         )
     if not messages:
         raise ValidationError("At least one message is required.", {"field": "messages"})
-    selected_model = model or config.settings.local_ai_model
+    configured = model or config.settings.local_ai_model
+    # Resolve prefix-matched full model name (e.g. gemma3:12b → gemma3:12b-it-q4_K_M)
+    # so Ollama doesn't reject the request with "model not found".
+    status = check_status()
+    selected_model = status.model if status.available else configured
     payload = {
         "model": selected_model,
         "messages": messages,
