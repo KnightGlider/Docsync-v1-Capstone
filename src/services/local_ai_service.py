@@ -80,8 +80,37 @@ def _request_json(
         ) from exc
 
 
+def _anthropic_status() -> LocalAiStatus:
+    """Return Anthropic API readiness without making a network call."""
+    api_key = config.settings.anthropic_api_key
+    model = config.settings.anthropic_model
+    if not api_key:
+        return LocalAiStatus(
+            enabled=True,
+            available=False,
+            base_url="https://api.anthropic.com",
+            model=model,
+            installed_models=[],
+            message=(
+                "Anthropic API key not set. "
+                "Add ANTHROPIC_API_KEY=sk-ant-... to your environment."
+            ),
+        )
+    return LocalAiStatus(
+        enabled=True,
+        available=True,
+        base_url="https://api.anthropic.com",
+        model=model,
+        installed_models=[],
+        message="Claude API is ready.",
+    )
+
+
 def check_status() -> LocalAiStatus:
-    """Return Ollama reachability and model availability without raising."""
+    """Return AI backend reachability and model availability without raising."""
+    if config.settings.ai_backend == "anthropic":
+        return _anthropic_status()
+
     if not config.settings.local_ai_enabled:
         return LocalAiStatus(
             enabled=False,
@@ -136,12 +165,22 @@ def chat(
     temperature: float = 0.2,
     num_ctx: int = 16384,
 ) -> LocalAiResponse:
-    """Send a non-streaming chat request to Ollama.
+    """Send a chat request to the configured AI backend (Ollama or Anthropic).
 
-    ``num_ctx`` sets the KV-cache context window for this request.
-    Defaults to 16 384 tokens — enough for document analysis tasks.
-    Ollama's own default (8 192) causes HTTP 500 on long documents.
+    ``num_ctx`` sets the Ollama KV-cache context window.  It is passed through
+    to ``anthropic_ai_service.chat`` for signature compatibility where it
+    influences the ``max_tokens`` budget instead.
     """
+    if config.settings.ai_backend == "anthropic":
+        # Lazy import to avoid a circular reference at module load time.
+        from src.services import anthropic_ai_service  # noqa: PLC0415
+
+        # Do not forward the Ollama model name to the Anthropic API; let the
+        # Anthropic service pick from config.settings.anthropic_model.
+        return anthropic_ai_service.chat(
+            messages, temperature=temperature, num_ctx=num_ctx
+        )
+
     if not config.settings.local_ai_enabled:
         raise LocalAiUnavailableError(
             "Local AI is disabled. Set LOCAL_AI_ENABLED=true to use it.",

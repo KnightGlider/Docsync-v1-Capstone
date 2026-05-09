@@ -35,6 +35,10 @@ class Settings:
     local_ai_base_url: str = "http://localhost:11434"
     local_ai_model: str = "gemma4:e4b"
     local_ai_timeout_seconds: float = 60.0
+    # AI backend selection: "ollama" (local Gemma via Ollama) or "anthropic" (Claude API)
+    ai_backend: str = "ollama"
+    anthropic_api_key: str = ""
+    anthropic_model: str = "claude-opus-4-7"
 
 
 def load_settings() -> Settings:
@@ -55,6 +59,9 @@ def load_settings() -> Settings:
         local_ai_timeout_seconds=float(
             os.getenv("LOCAL_AI_TIMEOUT_SECONDS", "180")
         ),
+        ai_backend=os.getenv("AI_BACKEND", "ollama"),
+        anthropic_api_key=os.getenv("ANTHROPIC_API_KEY", ""),
+        anthropic_model=os.getenv("ANTHROPIC_MODEL", "claude-opus-4-7"),
     )
 
 

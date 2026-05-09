@@ -13,6 +13,7 @@ from src.services import ai_workflow_service, local_ai_service
 
 
 def setup_commands() -> None:
+    """Show Ollama local-AI setup commands."""
     st.code(
         """winget install Ollama.Ollama
 $ollama = "$env:LOCALAPPDATA\\Programs\\Ollama\\ollama.exe"
@@ -29,17 +30,44 @@ python -m streamlit run app.py""",
     )
 
 
+def anthropic_setup_commands() -> None:
+    """Show Anthropic Claude API setup commands."""
+    st.code(
+        """# Set these environment variables before running the app:
+$env:AI_BACKEND = "anthropic"
+$env:ANTHROPIC_API_KEY = "sk-ant-..."   # your Anthropic API key
+
+# Optional: override the model (default is claude-opus-4-7)
+# $env:ANTHROPIC_MODEL = "claude-haiku-4-5"
+
+# Then start the app:
+python -m streamlit run app.py""",
+        language="powershell",
+    )
+
+
+def _active_model_name() -> str:
+    """Return the display name of whichever AI model is currently configured."""
+    if config.settings.ai_backend == "anthropic":
+        return config.settings.anthropic_model
+    return config.settings.local_ai_model
+
+
 def render_ai_status(compact: bool = True) -> bool:
-    """Show local AI readiness and setup guidance. Returns True if ready."""
+    """Show AI backend readiness and setup guidance. Returns True if ready."""
     status = local_ai_service.check_status()
+    is_anthropic = config.settings.ai_backend == "anthropic"
+    backend_label = "Claude API" if is_anthropic else "Local AI"
+    infra_label = "Anthropic" if is_anthropic else "Ollama"
+
     if status.available:
         if compact:
-            st.caption(f"Local AI ready: `{status.model}`")
+            st.caption(f"{backend_label} ready: `{status.model}`")
         else:
             col_a, col_b, col_c = st.columns(3)
-            col_a.metric("Local AI", "On")
+            col_a.metric(backend_label, "On")
             col_b.metric("Model", status.model)
-            col_c.metric("Ollama", "Ready")
+            col_c.metric(infra_label, "Ready")
             st.success(status.message)
         return True
 
@@ -47,14 +75,17 @@ def render_ai_status(compact: bool = True) -> bool:
         st.warning(status.message)
     else:
         col_a, col_b, col_c = st.columns(3)
-        col_a.metric("Local AI", "On" if status.enabled else "Off")
+        col_a.metric(backend_label, "On" if status.enabled else "Off")
         col_b.metric("Model", status.model)
-        col_c.metric("Ollama", "Not ready")
+        col_c.metric(infra_label, "Not ready")
         st.warning(status.message)
     if status.installed_models:
         st.caption("Installed Ollama models: " + ", ".join(status.installed_models))
-    with st.expander("Local AI setup commands", expanded=not compact):
-        setup_commands()
+    with st.expander(f"{backend_label} setup commands", expanded=not compact):
+        if is_anthropic:
+            anthropic_setup_commands()
+        else:
+            setup_commands()
     return False
 
 
@@ -134,7 +165,7 @@ def render_ai_draft(
                 resolved_context = (
                     context_builder() if context_builder is not None else context
                 )
-                with st.spinner(f"Asking {config.settings.local_ai_model}..."):
+                with st.spinner(f"Asking {_active_model_name()}..."):
                     result = ai_workflow_service.run_task(
                         project_id,
                         task,
