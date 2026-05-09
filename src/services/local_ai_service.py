@@ -134,8 +134,14 @@ def chat(
     *,
     model: str | None = None,
     temperature: float = 0.2,
+    num_ctx: int = 16384,
 ) -> LocalAiResponse:
-    """Send a non-streaming chat request to Ollama."""
+    """Send a non-streaming chat request to Ollama.
+
+    ``num_ctx`` sets the KV-cache context window for this request.
+    Defaults to 16 384 tokens — enough for document analysis tasks.
+    Ollama's own default (8 192) causes HTTP 500 on long documents.
+    """
     if not config.settings.local_ai_enabled:
         raise LocalAiUnavailableError(
             "Local AI is disabled. Set LOCAL_AI_ENABLED=true to use it.",
@@ -148,7 +154,7 @@ def chat(
         "model": selected_model,
         "messages": messages,
         "stream": False,
-        "options": {"temperature": temperature},
+        "options": {"temperature": temperature, "num_ctx": num_ctx},
     }
     response = _request_json("/api/chat", payload)
     message = response.get("message") or {}

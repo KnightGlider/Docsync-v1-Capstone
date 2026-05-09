@@ -402,13 +402,22 @@ def _render_document_analysis_panel(project_id: str, doc) -> None:
             _render_hvac_scope_panel(project_id, doc, context, ready)
 
 
+_DOC_TEXT_CHAR_LIMIT = 24_000  # ~6k tokens — leaves room for prompt + JSON overhead
+
+
 def _document_analysis_context(doc) -> dict[str, Any]:
     text_key = f"ai_doc_text_{doc.document_id}"
     if text_key not in st.session_state:
         st.session_state[text_key] = project_knowledge_service.extract_document_text(
             doc.stored_path
         )
-    text = st.session_state.get(text_key) or ""
+    full_text = st.session_state.get(text_key) or ""
+    # Truncate long documents so the prompt fits within Ollama's context window.
+    # The full text is kept in session state; only the prompt copy is capped.
+    if len(full_text) > _DOC_TEXT_CHAR_LIMIT:
+        text = full_text[:_DOC_TEXT_CHAR_LIMIT] + "\n[...document text truncated for AI processing...]"
+    else:
+        text = full_text
     return {
         "document": {
             "document_id": doc.document_id,
@@ -422,8 +431,8 @@ def _document_analysis_context(doc) -> dict[str, Any]:
             "ai_priority": doc.ai_priority,
         },
         "document_text": text,
-        "document_refs": sorted(set(_DRAWING_REF_RE.findall(text))),
-        "text_extractable": bool(text and not text.startswith("[PDF text unavailable")),
+        "document_refs": sorted(set(_DRAWING_REF_RE.findall(full_text))),
+        "text_extractable": bool(full_text and not full_text.startswith("[PDF text unavailable")),
     }
 
 

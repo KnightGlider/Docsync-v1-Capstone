@@ -55,6 +55,17 @@ class AiWorkflowTask(StrEnum):
     EQUIPMENT_SCHEDULE_NORMALISATION = "equipment_schedule_normalisation"
 
 
+# Tasks that include full document text need a larger Ollama context window.
+# Default Ollama num_ctx is 8 192 — too small for spec documents, causing HTTP 500.
+_DOCUMENT_TASKS = {
+    AiWorkflowTask.DOCUMENT_GAP_SCAN,
+    AiWorkflowTask.DOCUMENT_PRIORITY,
+    AiWorkflowTask.HVAC_SCOPE_EXTRACT,
+    AiWorkflowTask.TENDER_QUOTE_COMPLIANCE,
+}
+_DOCUMENT_NUM_CTX = 32768  # 32k tokens — fits large specs without OOM on 4B models
+
+
 @dataclass(frozen=True)
 class AiWorkflowResult:
     task: str
@@ -1227,10 +1238,12 @@ def run_task(
     if user_instruction and len(user_instruction) > _MAX_USER_INSTRUCTION:
         user_instruction = user_instruction[:_MAX_USER_INSTRUCTION]
     messages = build_messages(task_id, context, user_instruction=user_instruction)
+    num_ctx = _DOCUMENT_NUM_CTX if task_id in _DOCUMENT_TASKS else 16384
     response = local_ai_service.chat(
         messages,
         model=config.settings.local_ai_model,
         temperature=0.2,
+        num_ctx=num_ctx,
     )
     content = _normalise_workflow_content(task_id, response.content, context)
 

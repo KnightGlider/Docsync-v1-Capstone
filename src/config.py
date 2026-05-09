@@ -53,7 +53,7 @@ def load_settings() -> Settings:
         ),
         local_ai_model=os.getenv("LOCAL_AI_MODEL", "gemma4:e4b"),
         local_ai_timeout_seconds=float(
-            os.getenv("LOCAL_AI_TIMEOUT_SECONDS", "60")
+            os.getenv("LOCAL_AI_TIMEOUT_SECONDS", "180")
         ),
     )
 
