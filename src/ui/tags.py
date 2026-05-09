@@ -1,7 +1,7 @@
 """Tag Reconciliation page. UI/UX §5.4.
 
 Four-step flow:
-  1. Import — upload three CSVs (drawing/schedule/schematic) + threshold.
+  1. Import — upload three tag sources (drawing/schedule/schematic) + threshold.
   2. Review suggestions (DRY-RUN, no files yet) — approve checkboxes.
   3. Approve & export — writes reconciled CSV + HTML; snapshots prior outputs.
   4. Rollback (FR-9.3) — restore the most recent snapshot if one exists.
@@ -26,6 +26,7 @@ from src.domain.models import (
     TagReconcileRequest,
 )
 from src.infrastructure.file_store import output_dir
+from src.infrastructure.tag_io import read_tag_source
 from src.services import ai_workflow_service, audit_service, tag_service
 from src.ui import _ai
 
@@ -83,7 +84,7 @@ def _require_project() -> str | None:
 
 
 def _persist_upload(uploaded_file, project_id: str, source_label: str) -> Path | None:
-    """Stash an uploaded CSV under data/projects/{project_id}/imports/."""
+    """Stash an uploaded tag source under data/projects/{project_id}/imports/."""
     if uploaded_file is None:
         return None
     target = (
@@ -110,13 +111,19 @@ def _step_one_import(project_id: str) -> None:
     )
     col_a, col_b, col_c = st.columns(3)
     a = col_a.file_uploader(
-        "Drawing tags (Source A)", type=["csv"], key="tag_src_a"
+        "Drawing tags (Source A)",
+        type=["csv", "pdf", "xlsx", "xls"],
+        key="tag_src_a",
     )
     b = col_b.file_uploader(
-        "Schedule tags (Source B)", type=["csv"], key="tag_src_b"
+        "Schedule tags (Source B)",
+        type=["csv", "pdf", "xlsx", "xls"],
+        key="tag_src_b",
     )
     c = col_c.file_uploader(
-        "Schematic tags (Source C)", type=["csv"], key="tag_src_c"
+        "Schematic tags (Source C)",
+        type=["csv", "pdf", "xlsx", "xls"],
+        key="tag_src_c",
     )
     threshold = st.slider(
         "Similarity threshold",
@@ -128,15 +135,27 @@ def _step_one_import(project_id: str) -> None:
     )
 
     ready = a is not None and b is not None and c is not None
+    path_a = path_b = path_c = None
+    if ready:
+        path_a = _persist_upload(a, project_id, "drawing")
+        path_b = _persist_upload(b, project_id, "schedule")
+        path_c = _persist_upload(c, project_id, "schematic")
+        try:
+            preview_a, _ = read_tag_source(path_a)
+            preview_b, _ = read_tag_source(path_b)
+            preview_c, _ = read_tag_source(path_c)
+            col_1, col_2, col_3 = st.columns(3)
+            col_1.metric("Source A tags found", len(preview_a))
+            col_2.metric("Source B tags found", len(preview_b))
+            col_3.metric("Source C tags found", len(preview_c))
+        except Exception:
+            pass
     if st.button(
         "Run analysis (dry-run)",
         type="primary",
         disabled=not ready,
         key="tag_run_dryrun",
     ):
-        path_a = _persist_upload(a, project_id, "drawing")
-        path_b = _persist_upload(b, project_id, "schedule")
-        path_c = _persist_upload(c, project_id, "schematic")
         try:
             result = tag_service.reconcile(
                 project_id,
@@ -455,8 +474,8 @@ def _try_hydrate_from_db(project_id: str) -> None:
 
     from src.persistence.db import get_conn as _get_conn
     from src.persistence.repositories import (
-        tag_runs_for_project,
         tag_mappings_for_run,
+        tag_runs_for_project,
     )
 
     with _get_conn() as conn:

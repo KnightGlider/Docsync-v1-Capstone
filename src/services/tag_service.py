@@ -45,7 +45,7 @@ from src.domain.models import (
 from src.infrastructure.file_store import output_dir, staged_writes
 from src.infrastructure.logging_utils import get_logger, new_correlation_id
 from src.infrastructure.tag_io import (
-    read_tag_csv,
+    read_tag_source,
     write_reconciled_csv,
     write_reconciliation_html,
 )
@@ -85,10 +85,10 @@ def _require_project(conn, project_id: str) -> dict[str, Any]:
 def _read_three_sources(
     paths: TagSourcePaths,
 ) -> tuple[dict[str, list[str]], dict[str, dict[str, Any]]]:
-    """Read all three CSVs and return (tags_by_source, info_by_source)."""
-    tags_a, info_a = read_tag_csv(paths.source_a_path)
-    tags_b, info_b = read_tag_csv(paths.source_b_path)
-    tags_c, info_c = read_tag_csv(paths.source_c_path)
+    """Read all three tag sources — supports CSV, PDF, and Excel."""
+    tags_a, info_a = read_tag_source(paths.source_a_path)
+    tags_b, info_b = read_tag_source(paths.source_b_path)
+    tags_c, info_c = read_tag_source(paths.source_c_path)
     return (
         {"a": tags_a, "b": tags_b, "c": tags_c},
         {"a": info_a, "b": info_b, "c": info_c},
