@@ -46,8 +46,26 @@ python -m streamlit run app.py""",
     )
 
 
+def gemini_setup_commands() -> None:
+    """Show Google Gemini API setup commands."""
+    st.code(
+        """# Free API key from: https://aistudio.google.com/app/apikey
+$env:AI_BACKEND = "gemini"
+$env:GEMINI_API_KEY = "AIza..."   # your Gemini API key
+
+# Optional: override the model (default is gemini-2.0-flash, free tier)
+# $env:GEMINI_MODEL = "gemini-1.5-flash"
+
+# Then start the app:
+python -m streamlit run app.py""",
+        language="powershell",
+    )
+
+
 def _active_model_name() -> str:
     """Return the display name of whichever AI model is currently configured."""
+    if config.settings.ai_backend == "gemini":
+        return config.settings.gemini_model
     if config.settings.ai_backend == "anthropic":
         return config.settings.anthropic_model
     return config.settings.local_ai_model
@@ -56,9 +74,13 @@ def _active_model_name() -> str:
 def render_ai_status(compact: bool = True) -> bool:
     """Show AI backend readiness and setup guidance. Returns True if ready."""
     status = local_ai_service.check_status()
-    is_anthropic = config.settings.ai_backend == "anthropic"
-    backend_label = "Claude API" if is_anthropic else "Local AI"
-    infra_label = "Anthropic" if is_anthropic else "Ollama"
+    backend = config.settings.ai_backend
+    if backend == "gemini":
+        backend_label, infra_label = "Gemini API", "Google"
+    elif backend == "anthropic":
+        backend_label, infra_label = "Claude API", "Anthropic"
+    else:
+        backend_label, infra_label = "Local AI", "Ollama"
 
     if status.available:
         if compact:
@@ -82,7 +104,9 @@ def render_ai_status(compact: bool = True) -> bool:
     if status.installed_models:
         st.caption("Installed Ollama models: " + ", ".join(status.installed_models))
     with st.expander(f"{backend_label} setup commands", expanded=not compact):
-        if is_anthropic:
+        if backend == "gemini":
+            gemini_setup_commands()
+        elif backend == "anthropic":
             anthropic_setup_commands()
         else:
             setup_commands()

@@ -80,6 +80,33 @@ def _request_json(
         ) from exc
 
 
+def _gemini_status() -> LocalAiStatus:
+    """Return Gemini API readiness without making a network call."""
+    api_key = config.settings.gemini_api_key
+    model = config.settings.gemini_model
+    if not api_key:
+        return LocalAiStatus(
+            enabled=True,
+            available=False,
+            base_url="https://generativelanguage.googleapis.com",
+            model=model,
+            installed_models=[],
+            message=(
+                "Gemini API key not set. "
+                "Add GEMINI_API_KEY=AIza... to your environment "
+                "(free key from aistudio.google.com)."
+            ),
+        )
+    return LocalAiStatus(
+        enabled=True,
+        available=True,
+        base_url="https://generativelanguage.googleapis.com",
+        model=model,
+        installed_models=[],
+        message="Gemini API is ready.",
+    )
+
+
 def _anthropic_status() -> LocalAiStatus:
     """Return Anthropic API readiness without making a network call."""
     api_key = config.settings.anthropic_api_key
@@ -108,6 +135,8 @@ def _anthropic_status() -> LocalAiStatus:
 
 def check_status() -> LocalAiStatus:
     """Return AI backend reachability and model availability without raising."""
+    if config.settings.ai_backend == "gemini":
+        return _gemini_status()
     if config.settings.ai_backend == "anthropic":
         return _anthropic_status()
 
@@ -171,12 +200,15 @@ def chat(
     to ``anthropic_ai_service.chat`` for signature compatibility where it
     influences the ``max_tokens`` budget instead.
     """
+    if config.settings.ai_backend == "gemini":
+        from src.services import gemini_ai_service  # noqa: PLC0415
+
+        return gemini_ai_service.chat(
+            messages, temperature=temperature, num_ctx=num_ctx
+        )
     if config.settings.ai_backend == "anthropic":
-        # Lazy import to avoid a circular reference at module load time.
         from src.services import anthropic_ai_service  # noqa: PLC0415
 
-        # Do not forward the Ollama model name to the Anthropic API; let the
-        # Anthropic service pick from config.settings.anthropic_model.
         return anthropic_ai_service.chat(
             messages, temperature=temperature, num_ctx=num_ctx
         )
