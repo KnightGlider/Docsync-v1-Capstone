@@ -13,6 +13,9 @@ for business actions.
 
 from __future__ import annotations
 
+import csv
+import io
+from collections import defaultdict
 from html import escape
 from pathlib import Path
 
@@ -27,7 +30,13 @@ from src.domain.models import (
 )
 from src.infrastructure.file_store import output_dir
 from src.infrastructure.tag_io import read_tag_source
-from src.services import ai_workflow_service, audit_service, tag_service
+from src.services import (
+    ai_workflow_service,
+    audit_service,
+    canonical_equipment_service,
+    register_service,
+    tag_service,
+)
 from src.ui import _ai
 
 
@@ -35,13 +44,25 @@ def _render_page_header() -> None:
     st.markdown(
         """
         <section class="ds-page-head">
-            <div>
-                <div class="ds-page-kicker">Asset data governance</div>
-                <h1>Tag Reconciliation</h1>
-                <div class="ds-page-copy">
-                    Reconcile drawing, schedule, and schematic equipment tags
-                    through a review-first workflow. Dry-runs never write files;
-                    approval and rollback stay explicit.
+            <div class="ds-page-head-body">
+                <div class="ds-page-icon">
+                    <svg viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg">
+                        <circle cx="5" cy="12" r="2.2"/>
+                        <circle cx="19" cy="6" r="2.2"/>
+                        <circle cx="19" cy="18" r="2.2"/>
+                        <path d="M7 11.2L17 7M7 12.8L17 17"/>
+                        <path d="M13 8.5l1 .5M13 15.5l1-.5" opacity="0.5"/>
+                        <rect x="8" y="10.5" width="8" height="3" rx="1.5" opacity="0.25"/>
+                    </svg>
+                </div>
+                <div>
+                    <div class="ds-page-kicker">Asset data governance</div>
+                    <h1>Tag Reconciliation</h1>
+                    <div class="ds-page-copy">
+                        Reconcile drawing, schedule, and schematic equipment tags
+                        through a review-first workflow. Dry-runs never write files;
+                        approval and rollback stay explicit.
+                    </div>
                 </div>
             </div>
             <aside class="ds-page-meta">
@@ -109,6 +130,16 @@ def _step_one_import(project_id: str) -> None:
         """,
         unsafe_allow_html=True,
     )
+    mode = st.radio(
+        "Source mode",
+        ["Use registered documents", "Upload new source files"],
+        horizontal=True,
+        key="tag_source_mode",
+    )
+    if mode == "Use registered documents":
+        _step_one_registered_documents(project_id)
+        return
+
     col_a, col_b, col_c = st.columns(3)
     a = col_a.file_uploader(
         "Drawing tags (Source A)",
@@ -177,6 +208,7 @@ def _step_one_import(project_id: str) -> None:
         st.session_state[f"tag_last_result_{project_id}"] = result.model_dump(
             by_alias=True
         )
+        st.session_state.pop(f"tag_registered_sources_{project_id}", None)
         st.session_state["tag_approved_ids"] = {
             s.mapping_id: True for s in result.suggestions
         }
@@ -184,6 +216,185 @@ def _step_one_import(project_id: str) -> None:
             f"Dry-run complete — {result.summary['suggested_mapping_count']} "
             f"suggestion(s); no files have been written yet."
         )
+
+
+def _step_one_registered_documents(project_id: str) -> None:
+    try:
+        facts = register_service.search_equipment_documents(project_id)
+    except AppError as exc:
+        st.error(exc.message)
+        return
+    options = _registered_document_options(facts)
+    if not options:
+        st.info(
+            "No reviewed equipment facts are available yet. Use Document Register "
+            "to upload documents, review Equipment in file, then save those facts."
+        )
+        return
+
+    st.caption(
+        "Uses the reviewed Equipment in file data from Document Register. "
+        "No re-upload is needed."
+    )
+    label_by_id = {row["document_id"]: row["label"] for row in options}
+    doc_ids = list(label_by_id)
+    col_a, col_b, col_c = st.columns(3)
+    source_a = col_a.multiselect(
+        "Drawing documents (Source A)",
+        doc_ids,
+        default=_default_registered_docs(options, "drawing"),
+        format_func=lambda doc_id: label_by_id.get(doc_id, doc_id),
+        key="tag_registered_src_a",
+    )
+    source_b = col_b.multiselect(
+        "Schedule documents (Source B)",
+        doc_ids,
+        default=_default_registered_docs(options, "schedule"),
+        format_func=lambda doc_id: label_by_id.get(doc_id, doc_id),
+        key="tag_registered_src_b",
+    )
+    source_c = col_c.multiselect(
+        "Schematic documents (Source C)",
+        doc_ids,
+        default=_default_registered_docs(options, "schematic"),
+        format_func=lambda doc_id: label_by_id.get(doc_id, doc_id),
+        key="tag_registered_src_c",
+    )
+    threshold = st.slider(
+        "Similarity threshold",
+        min_value=0.50,
+        max_value=1.00,
+        value=0.88,
+        step=0.01,
+        key="tag_registered_threshold",
+    )
+
+    selected = {"a": source_a, "b": source_b, "c": source_c}
+    counts = {
+        source: len(_tags_for_registered_docs(facts, doc_ids))
+        for source, doc_ids in selected.items()
+    }
+    col_1, col_2, col_3 = st.columns(3)
+    col_1.metric("Source A tags", counts["a"])
+    col_2.metric("Source B tags", counts["b"])
+    col_3.metric("Source C tags", counts["c"])
+    ready = all(counts.values())
+    if not ready:
+        st.warning(
+            "Select at least one document with saved equipment facts for each source."
+        )
+
+    if st.button(
+        "Run analysis from registered documents",
+        type="primary",
+        disabled=not ready,
+        key="tag_run_registered_dryrun",
+    ):
+        try:
+            path_a = _write_registered_tag_source(project_id, "drawing", facts, source_a)
+            path_b = _write_registered_tag_source(project_id, "schedule", facts, source_b)
+            path_c = _write_registered_tag_source(project_id, "schematic", facts, source_c)
+            result = tag_service.reconcile(
+                project_id,
+                TagReconcileRequest(
+                    source_a_path=str(path_a),
+                    source_b_path=str(path_b),
+                    source_c_path=str(path_c),
+                    similarity_threshold=threshold,
+                ),
+                actor=config.settings.default_actor,
+            )
+        except AppError as exc:
+            st.error(exc.message)
+            return
+        except Exception as exc:  # noqa: BLE001
+            st.error(f"Unexpected error: {exc}")
+            return
+
+        st.session_state[f"tag_last_result_{project_id}"] = result.model_dump(
+            by_alias=True
+        )
+        st.session_state[f"tag_registered_sources_{project_id}"] = selected
+        st.session_state["tag_approved_ids"] = {
+            s.mapping_id: True for s in result.suggestions
+        }
+        st.success(
+            f"Dry-run complete from registered documents — "
+            f"{result.summary['suggested_mapping_count']} suggestion(s); "
+            "no files have been written yet."
+        )
+
+
+def _registered_document_options(facts) -> list[dict[str, str]]:
+    grouped: dict[str, list] = defaultdict(list)
+    for fact in facts:
+        grouped[fact.document_id].append(fact)
+    options = []
+    for doc_id, rows in grouped.items():
+        first = rows[0]
+        series = first.series_name or "Unfiled"
+        revision = first.revision or "—"
+        label = f"{first.filename or doc_id} · {series} · Rev {revision}"
+        options.append(
+            {
+                "document_id": doc_id,
+                "label": label,
+                "filename": first.filename or "",
+                "series": series,
+            }
+        )
+    return sorted(options, key=lambda row: row["label"].lower())
+
+
+def _default_registered_docs(options: list[dict[str, str]], kind: str) -> list[str]:
+    terms = {
+        "drawing": ("drawing", "drawings", "plan", "layout"),
+        "schedule": ("schedule", "schedules"),
+        "schematic": ("schematic", "schematics"),
+    }[kind]
+    defaults = [
+        row["document_id"]
+        for row in options
+        if any(
+            term in f"{row['filename']} {row['series']}".lower()
+            for term in terms
+        )
+    ]
+    return defaults[:3]
+
+
+def _tags_for_registered_docs(facts, document_ids: list[str]) -> list[str]:
+    selected = set(document_ids)
+    tags = {
+        fact.equipment_tag
+        for fact in facts
+        if fact.document_id in selected and fact.equipment_tag
+    }
+    return sorted(tags)
+
+
+def _write_registered_tag_source(
+    project_id: str,
+    source_label: str,
+    facts,
+    document_ids: list[str],
+) -> Path:
+    tags = _tags_for_registered_docs(facts, document_ids)
+    target = (
+        Path(config.settings.data_dir)
+        / "projects"
+        / project_id
+        / "imports"
+        / f"registered_{source_label}_tags.csv"
+    )
+    target.parent.mkdir(parents=True, exist_ok=True)
+    buffer = io.StringIO()
+    writer = csv.writer(buffer, lineterminator="\n")
+    writer.writerow(["tag"])
+    for tag in tags:
+        writer.writerow([tag])
+    target.write_text(buffer.getvalue(), encoding="utf-8")
+    return target
 
 
 def _step_two_review(project_id: str) -> None:
@@ -194,7 +405,7 @@ def _step_two_review(project_id: str) -> None:
     st.markdown(
         """
         <div class="ds-register-title-row">
-            <h3>Suggestions to review</h3>
+            <h3>Value corroboration</h3>
             <span class="ds-badge" style="background:#FFF1D2;color:#90610C">
                 No files written
             </span>
@@ -202,6 +413,225 @@ def _step_two_review(project_id: str) -> None:
         """,
         unsafe_allow_html=True,
     )
+
+    registered = st.session_state.get(f"tag_registered_sources_{project_id}")
+    if registered:
+        # ── Registered document mode: show value comparison matrix ───────────
+        _render_value_comparison(project_id, registered)
+    else:
+        # ── CSV upload mode: show tag coverage across sources ─────────────────
+        summary = raw["summary"]
+        _render_summary_stats(summary)
+        suggestions = raw["suggestions"]
+        if not suggestions:
+            st.info("All tags are present across every source — nothing to reconcile.")
+            return
+        _render_tag_coverage_table(suggestions, raw)
+
+    return raw.get("summary"), raw.get("suggestions", []), st.session_state.get("tag_approved_ids", {})
+
+
+def _render_value_comparison(project_id: str, selected: dict) -> None:
+    """Primary view: per-tag value corroboration matrix across registered sources."""
+
+    try:
+        all_facts = register_service.search_equipment_documents(project_id)
+    except AppError as exc:
+        st.error(exc.message)
+        return
+
+    # Load canonical values for this project
+    all_canonical = canonical_equipment_service.get_canonical_values(project_id)
+    canonical_lookup = {(cv.equipment_tag, cv.attribute): cv for cv in all_canonical}
+
+    _SRC_LABEL = {"a": "Drawing", "b": "Schedule", "c": "Schematic"}
+
+    # doc_id → source key ("a"/"b"/"c")
+    doc_to_source: dict[str, str] = {
+        doc_id: src
+        for src, doc_ids in selected.items()
+        for doc_id in doc_ids
+    }
+
+    # Facts for selected documents, skip "mentioned" marker rows
+    sel_facts = [
+        f for f in all_facts
+        if f.document_id in doc_to_source and f.attribute != "mentioned"
+    ]
+
+    if not sel_facts:
+        st.info(
+            "No equipment values found in the selected documents. "
+            "Upload documents to Document Register and review their 'Equipment in file' "
+            "facts first."
+        )
+        return
+
+    # matrix[tag][attribute][source_key] = "value unit"
+    matrix: dict[str, dict[str, dict[str, str]]] = defaultdict(lambda: defaultdict(dict))
+    for fact in sel_facts:
+        src = doc_to_source[fact.document_id]
+        val = f"{fact.value} {fact.unit or ''}".strip()
+        if src not in matrix[fact.equipment_tag][fact.attribute]:
+            matrix[fact.equipment_tag][fact.attribute][src] = val
+
+    def _row_status(tag: str, attr: str, vals: dict[str, str]) -> tuple[str, str]:
+        """Return (css_class, label) incorporating canonical approval state."""
+        canon = canonical_lookup.get((tag, attr))
+        present = {k: v for k, v in vals.items() if v}
+        if not present:
+            return "missing", "Missing"
+        if canon:
+            # Engineer has approved a value — show as resolved regardless of doc agreement
+            unique = set(present.values())
+            if len(unique) == 1:
+                return "match", "Match"
+            return "resolved", "Resolved"
+        if len(present) == 1:
+            return "unverified", "Unverified"
+        unique = set(present.values())
+        if len(unique) == 1:
+            return "match", "Match" if len(present) == 3 else "Partial match"
+        return "mismatch", "Mismatch"
+
+    # Count mismatches / resolved for headline
+    mismatch_count = 0
+    resolved_count = 0
+    total_rows = 0
+    for tag, tag_data in matrix.items():
+        for attr, src_vals in tag_data.items():
+            total_rows += 1
+            sk, _ = _row_status(tag, attr, src_vals)
+            if sk == "mismatch":
+                mismatch_count += 1
+            elif sk == "resolved":
+                resolved_count += 1
+
+    if mismatch_count:
+        st.warning(
+            f"**{mismatch_count} value mismatch{'es' if mismatch_count != 1 else ''}** "
+            f"found across {total_rows} equipment attribute rows. "
+            f"{'(' + str(resolved_count) + ' resolved via canonical values) ' if resolved_count else ''}"
+            "Review highlighted rows and set a canonical value to record the approved figure."
+        )
+    else:
+        st.success(
+            f"All {total_rows} equipment attribute rows corroborate across sources."
+            + (f" ({resolved_count} resolved via canonical values.)" if resolved_count else "")
+        )
+
+    # ── HTML table ───────────────────────────────────────────────────────────
+    _STATUS_PILL: dict[str, tuple[str, str]] = {
+        "match":     ("<span class='ds-tag-pill ds-tag-pill--match'>✓ Match</span>", ""),
+        "mismatch":  ("<span class='ds-tag-pill ds-tag-pill--mismatch'>⚠ Mismatch</span>", "ds-tag-row--mismatch"),
+        "resolved":  ("<span class='ds-tag-pill ds-tag-pill--canonical'>✓ Resolved</span>", ""),
+        "unverified":("<span class='ds-tag-pill ds-tag-pill--unverified'>— Unverified</span>", "ds-tag-row--unverified"),
+        "missing":   ("<span class='ds-tag-pill ds-tag-pill--missing'>Missing</span>", "ds-tag-row--unverified"),
+    }
+
+    src_keys = ["a", "b", "c"]
+    header_labels = [_SRC_LABEL.get(k, k.upper()) for k in src_keys]
+
+    html = [
+        "<div class='ds-tag-value-table-wrap'>",
+        "<table class='ds-tag-value-table'>",
+        "<thead><tr>",
+        "<th>Equipment Tag</th>",
+        "<th>Attribute</th>",
+        *[f"<th>{escape(h)}</th>" for h in header_labels],
+        "<th>Canonical</th>",
+        "<th>Status</th>",
+        "</tr></thead>",
+        "<tbody>",
+    ]
+
+    for tag in sorted(matrix):
+        first_row_for_tag = True
+        for attr in sorted(matrix[tag]):
+            src_vals = matrix[tag][attr]
+            status_key, status_label = _row_status(tag, attr, src_vals)
+            pill_html, row_cls = _STATUS_PILL.get(
+                status_key,
+                (f"<span class='ds-tag-pill'>{escape(status_label)}</span>", ""),
+            )
+            canon = canonical_lookup.get((tag, attr))
+            if canon:
+                canon_val = f"{canon.value} {canon.unit or ''}".strip()
+                canon_cell = f"<td class='ds-tag-value-cell ds-tag-val--canonical'>{escape(canon_val)}</td>"
+            else:
+                canon_cell = "<td class='ds-tag-value-cell ds-tag-val--missing'>—</td>"
+
+            tag_cell = (
+                f"<td class='ds-tag-value-tag' rowspan='{len(matrix[tag])}'>"
+                f"{escape(tag)}</td>"
+                if first_row_for_tag else ""
+            )
+            cells = "".join(
+                f"<td class='ds-tag-value-cell "
+                f"{'ds-tag-val--missing' if not src_vals.get(k) else ''}'"
+                f">{escape(src_vals.get(k) or '—')}</td>"
+                for k in src_keys
+            )
+            html.append(
+                f"<tr class='ds-tag-value-row {row_cls} "
+                f"{'ds-tag-row--first' if first_row_for_tag else ''}'"
+                f">{tag_cell}"
+                f"<td class='ds-tag-value-attr'>{escape(attr)}</td>"
+                f"{cells}"
+                f"{canon_cell}"
+                f"<td class='ds-tag-value-status'>{pill_html}</td></tr>"
+            )
+            first_row_for_tag = False
+
+    html += ["</tbody></table></div>"]
+    st.markdown("".join(html), unsafe_allow_html=True)
+
+    # ── Set-canonical form ───────────────────────────────────────────────────
+    # Build flat options from matrix
+    pair_options = [
+        (tag, attr, src_vals)
+        for tag in sorted(matrix)
+        for attr, src_vals in sorted(matrix[tag].items())
+    ]
+    mismatch_pairs = [(t, a, sv) for t, a, sv in pair_options if _row_status(t, a, sv)[0] == "mismatch"]
+
+    if mismatch_pairs:
+        with st.expander("✏️  Set canonical value for a mismatched row"):
+            with st.form(key="tags_set_canonical"):
+                pair_labels = [f"{t} · {a}" for t, a, _ in mismatch_pairs]
+                pair_idx = st.selectbox(
+                    "Row (tag · attribute)",
+                    range(len(pair_labels)),
+                    format_func=lambda i: pair_labels[i],
+                )
+                tag_sel, attr_sel, sv_sel = mismatch_pairs[pair_idx]
+                val_options = [v for v in sv_sel.values() if v]
+                val_idx = st.selectbox(
+                    "Adopt value",
+                    range(len(val_options)),
+                    format_func=lambda i: val_options[i],
+                )
+                note = st.text_input("Engineer note (optional)")
+                if st.form_submit_button("Save canonical value"):
+                    raw_val = val_options[val_idx]
+                    parts = raw_val.split()
+                    cv = parts[0] if parts else raw_val
+                    cu = parts[1] if len(parts) > 1 else None
+                    canonical_equipment_service.set_canonical_value(
+                        project_id,
+                        equipment_tag=tag_sel,
+                        attribute=attr_sel,
+                        value=cv,
+                        unit=cu,
+                        source_note=note or None,
+                        actor=st.session_state.get("actor", "local_user"),
+                    )
+                    st.success(f"Canonical value saved: {tag_sel} · {attr_sel} = {raw_val}")
+                    st.rerun()
+
+
+def _render_tag_coverage_table(suggestions: list, raw: dict) -> None:
+    """CSV-upload fallback: shows which tags exist in each source (no values)."""
     summary = raw["summary"]
     st.caption(
         f"A={summary['source_a_count']}  "
@@ -209,15 +639,10 @@ def _step_two_review(project_id: str) -> None:
         f"C={summary['source_c_count']}  "
         f"Missing={summary['missing_count']}  "
         f"Duplicates={summary['duplicate_count']}  "
-        f"Suggestions={summary['suggested_mapping_count']}"
+        f"Suggestions={summary['suggested_mapping_count']}  "
+        "· Tags from uploaded files only — use registered documents for value corroboration."
     )
     _render_summary_stats(summary)
-
-    suggestions = raw["suggestions"]
-    if not suggestions:
-        st.info("No mappings suggested — all sources reconcile cleanly.")
-        return
-
     approved_state = st.session_state.setdefault("tag_approved_ids", {})
 
     col_sel, col_clear = st.columns([1, 1])
@@ -233,16 +658,19 @@ def _step_two_review(project_id: str) -> None:
     rows = []
     for s in suggestions:
         sources = s.get("sources_present") or {}
+        tag = s["to"]
         rows.append(
             {
                 "Approve": approved_state.get(s["mapping_id"], False),
-                "From": s["from"],
-                "To": s["to"],
-                "Rule": s["rule_applied"],
-                "Conf": f"{float(s['confidence']):.2f}",
-                "A": "✓" if sources.get("a") else "—",
-                "B": "✓" if sources.get("b") else "—",
-                "C": "✓" if sources.get("c") else "—",
+                "Tag": tag,
+                "In Drawing (A)": "✓" if sources.get("a") else "—",
+                "In Schedule (B)": "✓" if sources.get("b") else "—",
+                "In Schematic (C)": "✓" if sources.get("c") else "—",
+                "Note": (
+                    f"Renamed from {s['from']}"
+                    if s["from"] != s["to"]
+                    else "Name consistent"
+                ),
                 "_id": s["mapping_id"],
             }
         )
@@ -251,14 +679,12 @@ def _step_two_review(project_id: str) -> None:
         rows,
         use_container_width=True,
         hide_index=True,
-        disabled=["From", "To", "Rule", "Conf", "A", "B", "C", "_id"],
+        disabled=["Tag", "In Drawing (A)", "In Schedule (B)", "In Schematic (C)", "Note", "_id"],
         column_config={"_id": None},
         key="tag_review_editor",
     )
     for row in edited:
         approved_state[row["_id"]] = bool(row["Approve"])
-
-    return summary, suggestions, approved_state
 
 
 def _render_summary_stats(summary: dict) -> None:

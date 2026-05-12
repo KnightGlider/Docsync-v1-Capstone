@@ -45,6 +45,8 @@ class DocumentPatch(BaseModel):
     status: DocStatus | None = None
     level: str | None = None
     discipline: str | None = None
+    series_id: str | None = None
+    placeholder_id: str | None = None
     ai_priority: Literal["Low", "Medium", "High", "Critical"] | None = None
 
 
@@ -61,6 +63,8 @@ class ParsedFilename(BaseModel):
 class DocumentRead(BaseModel):
     document_id: str
     project_id: str
+    series_id: str | None = None
+    placeholder_id: str | None = None
     family_id: str | None = None
     title: str | None = None
     filename: str
@@ -79,10 +83,101 @@ class DocumentFilters(BaseModel):
     discipline: str | None = None
     status: DocStatus | None = None
     family_id: str | None = None
+    series_id: str | None = None
+    placeholder_id: str | None = None
     search: str | None = None
     ai_priority: str | None = None
     limit: int = 50
     cursor: str | None = None
+
+
+class DocumentSeriesCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=80)
+    code: str | None = Field(default=None, max_length=32)
+    parent_series_id: str | None = None
+
+
+class DocumentSeriesRead(BaseModel):
+    series_id: str
+    project_id: str
+    parent_series_id: str | None = None
+    name: str
+    code: str
+    is_preset: bool = False
+    trashed_at: datetime | None = None
+    created_at: datetime
+    updated_at: datetime
+
+
+class DocumentPlaceholderCreate(BaseModel):
+    series_id: str
+    title: str = Field(min_length=1, max_length=160)
+    family_id: str | None = Field(default=None, max_length=160)
+
+
+class DocumentPlaceholderRead(BaseModel):
+    placeholder_id: str
+    project_id: str
+    series_id: str
+    title: str
+    family_id: str | None = None
+    current_document_id: str | None = None
+    trashed_at: datetime | None = None
+    created_at: datetime
+    updated_at: datetime
+
+
+class EquipmentDocumentFactRead(BaseModel):
+    fact_id: str
+    project_id: str
+    document_id: str
+    equipment_tag: str
+    equipment_type: str | None = None
+    attribute: str
+    value: str
+    unit: str | None = None
+    evidence: str | None = None
+    source: str
+    confidence: float
+    created_at: datetime
+    filename: str | None = None
+    document_title: str | None = None
+    revision: str | None = None
+    series_name: str | None = None
+    placeholder_title: str | None = None
+
+
+class EquipmentConflictRecord(BaseModel):
+    """A cross-document equipment value conflict detected for a project."""
+
+    conflict_id: str
+    project_id: str
+    equipment_tag: str
+    attribute: str
+    detected_at: datetime
+    status: str  # "open" | "resolved" | "dismissed"
+    resolved_at: datetime | None = None
+    resolved_by: str | None = None
+    resolution_note: str | None = None
+
+
+class EquipmentCanonicalValueRead(BaseModel):
+    """Engineer-approved project truth for a tag+attribute pair."""
+
+    canonical_id: str
+    project_id: str
+    equipment_tag: str
+    attribute: str
+    value: str
+    unit: str | None = None
+    source_fact_id: str | None = None
+    source_note: str | None = None
+    set_by: str
+    set_at: datetime
+    conflict_id: str | None = None
+    # Joined from equipment_document_facts / documents when source_fact_id is set
+    source_filename: str | None = None
+    source_revision: str | None = None
 
 
 class VersionSummary(BaseModel):
@@ -400,3 +495,47 @@ class ActionRead(BaseModel):
     notes: str | None = None
     created_at: datetime
     updated_at: datetime
+
+
+# --- Project Timeline (multi-team Gantt + checklists) ----------------------
+
+
+class TimelineCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    description: str | None = None
+    colour: str = "#4A90D9"
+
+
+class TimelineTaskCreate(BaseModel):
+    title: str = Field(min_length=1, max_length=200)
+    description: str | None = None
+    trade: str | None = None
+    task_type: Literal["task", "milestone", "delivery", "bottleneck"] = "task"
+    start_date: date
+    end_date: date
+    status: Literal["Not Started", "In Progress", "Done", "Blocked"] = "Not Started"
+    priority: Literal["Low", "Medium", "High", "Critical"] = "Medium"
+    location: str | None = None
+    blocking_note: str | None = None
+    expected_unblock_date: date | None = None
+    sort_order: int = 0
+
+
+class TimelineTaskPatch(BaseModel):
+    title: str | None = Field(default=None, min_length=1, max_length=200)
+    description: str | None = None
+    trade: str | None = None
+    task_type: Literal["task", "milestone", "delivery", "bottleneck"] | None = None
+    start_date: date | None = None
+    end_date: date | None = None
+    status: Literal["Not Started", "In Progress", "Done", "Blocked"] | None = None
+    priority: Literal["Low", "Medium", "High", "Critical"] | None = None
+    location: str | None = None
+    blocking_note: str | None = None
+    expected_unblock_date: date | None = None
+    sort_order: int | None = None
+
+
+class ChecklistItemCreate(BaseModel):
+    label: str = Field(min_length=1, max_length=300)
+    sort_order: int = 0

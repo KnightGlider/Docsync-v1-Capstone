@@ -62,12 +62,32 @@ class CashflowType(StrEnum):
     OUTFLOW = "outflow"
 
 
+class TaskType(StrEnum):
+    TASK = "task"
+    MILESTONE = "milestone"
+    DELIVERY = "delivery"
+    BOTTLENECK = "bottleneck"
+
+
+class TaskStatus(StrEnum):
+    NOT_STARTED = "Not Started"
+    IN_PROGRESS = "In Progress"
+    DONE = "Done"
+    BLOCKED = "Blocked"
+
+
 class EventType(StrEnum):
     """Audit event vocabulary. Extend as modules ship."""
 
     PROJECT_CREATE = "project_create"
     DOCUMENT_UPLOAD = "document_upload"
     DOCUMENT_PATCH = "document_patch"
+    DOCUMENT_SERIES_CREATE = "document_series_create"
+    DOCUMENT_SERIES_TRASH = "document_series_trash"
+    DOCUMENT_PLACEHOLDER_CREATE = "document_placeholder_create"
+    DOCUMENT_PLACEHOLDER_UPDATE = "document_placeholder_update"
+    DOCUMENT_PLACEHOLDER_TRASH = "document_placeholder_trash"
+    DOCUMENT_EQUIPMENT_INDEX = "document_equipment_index"
     COMPARE_RUN = "compare_run"
     COMPARE_EXPORT = "compare_export"
     TAG_IMPORT = "tag_import"
@@ -83,5 +103,18 @@ class EventType(StrEnum):
     DEFECT_PATCH = "defect_patch"
     ACTION_CREATE = "action_create"
     ACTION_PATCH = "action_patch"
+    TIMELINE_CREATE = "timeline_create"
+    TIMELINE_DELETE = "timeline_delete"
+    TIMELINE_TASK_CREATE = "timeline_task_create"
+    TIMELINE_TASK_PATCH = "timeline_task_patch"
+    TIMELINE_TASK_DELETE = "timeline_task_delete"
+    TIMELINE_CHECKLIST_UPDATE = "timeline_checklist_update"
+    COMM_TEMPLATE_CREATE = "comm_template_create"
+    COMM_SESSION_CREATE = "comm_session_create"
+    COMM_SESSION_COMPLETE = "comm_session_complete"
+    COMM_SESSION_UPLOAD = "comm_session_upload"
+    WEEKLY_CHECKIN_SAVE = "weekly_checkin_save"
+    EQUIPMENT_CONFLICT_SCAN = "equipment_conflict_scan"
+    EQUIPMENT_CANONICAL_SET = "equipment_canonical_set"
     AI_ASSIST = "ai_assist"
     ROLLBACK = "rollback"

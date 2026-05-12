@@ -32,6 +32,7 @@ from src.infrastructure.fmt import fmt_datetime_au
 from src.services import (
     action_service,
     ai_workflow_service,
+    canonical_equipment_service,
     compare_service,
     local_ai_service,
 )
@@ -55,13 +56,24 @@ def _render_page_header() -> None:
     st.markdown(
         """
         <section class="ds-page-head">
-            <div>
-                <div class="ds-page-kicker">Revision intelligence</div>
-                <h1>Revision Compare</h1>
-                <div class="ds-page-copy">
-                    Compare two document versions, review metadata and text
-                    changes, export the evidence pack, and draft downstream
-                    actions without letting AI write project records directly.
+            <div class="ds-page-head-body">
+                <div class="ds-page-icon">
+                    <svg viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg">
+                        <rect x="2" y="4" width="8" height="16" rx="1.5"/>
+                        <rect x="14" y="4" width="8" height="16" rx="1.5" opacity="0.55"/>
+                        <path d="M10 9l2 3-2 3M14 9l-2 3 2 3" stroke-width="1.4"/>
+                        <path d="M5 9h4M5 12h3M5 15h4" opacity="0.6"/>
+                        <path d="M15 9h4M15 12h3M15 15h4" opacity="0.6"/>
+                    </svg>
+                </div>
+                <div>
+                    <div class="ds-page-kicker">Revision intelligence</div>
+                    <h1>Revision Compare</h1>
+                    <div class="ds-page-copy">
+                        Compare two document versions, review metadata and text
+                        changes, export the evidence pack, and draft downstream
+                        actions without letting AI write project records directly.
+                    </div>
                 </div>
             </div>
             <aside class="ds-page-meta">
@@ -345,7 +357,8 @@ def _render_compare_review_panel(
             "draft impact notes for human review."
         )
 
-        _render_equipment_review(rows)
+        right_label = st.session_state.get("cmp_last_right_label", "")
+        _render_equipment_review(project_id, compare_id, rows, right_label=right_label)
 
         ready = _ai.render_ai_status(compact=True)
         if not ready:
@@ -419,7 +432,12 @@ def _render_compare_review_panel(
             st.session_state[state_key] = edited
 
 
-def _render_equipment_review(rows: list[dict[str, str]]) -> None:
+def _render_equipment_review(
+    project_id: str,
+    compare_id: str,
+    rows: list[dict[str, str]],
+    right_label: str = "",
+) -> None:
     if not rows:
         st.info(
             "No equipment/airflow rows were extracted from the compare text. "
@@ -461,7 +479,7 @@ def _render_equipment_review(rows: list[dict[str, str]]) -> None:
     st.markdown(
         """
         <div class="ds-ai-compare-table-wrap">
-            <table class="ds-ai-compare-table">
+            <table class="ds-ai-compare-table" id="ds-ai-compare-table">
                 <thead>
                     <tr>
                         <th>Equipment</th>
@@ -479,6 +497,136 @@ def _render_equipment_review(rows: list[dict[str, str]]) -> None:
         """.format(rows="".join(rendered_rows)),
         unsafe_allow_html=True,
     )
+
+    # ── Save as canonical ────────────────────────────────────────────────────
+    # Offer "Save as canonical" for Changed / needs-review rows
+    save_candidates = [
+        r for r in rows
+        if r["status_class"] in {"changed", "needs-review"}
+        and r["right_airflow"] not in {"TBD", ""}
+    ]
+    if save_candidates and project_id:
+        with st.expander("💾  Save right-revision value(s) as canonical"):
+            st.caption(
+                "Sets the right-revision airflow as the approved project value "
+                "for the selected equipment. This resolves any open conflict for "
+                "that tag in Equipment Document Search."
+            )
+            with st.form(key=f"cmp_save_canonical_{compare_id}"):
+                selected_tags = st.multiselect(
+                    "Equipment to approve",
+                    [r["equipment_tag"] for r in save_candidates],
+                    default=[r["equipment_tag"] for r in save_candidates if r["status_class"] == "changed"],
+                    key=f"cmp_canonical_pick_{compare_id}",
+                )
+                note_prefix = f"Compare {compare_id}"
+                if right_label:
+                    note_prefix += f": {right_label}"
+                canon_note = st.text_input(
+                    "Engineer note",
+                    value=note_prefix,
+                    key=f"cmp_canonical_note_{compare_id}",
+                )
+                if st.form_submit_button("✓ Save as canonical"):
+                    if not selected_tags:
+                        st.warning("Select at least one equipment tag.")
+                    else:
+                        saved = 0
+                        for r in save_candidates:
+                            if r["equipment_tag"] not in selected_tags:
+                                continue
+                            raw = r["right_airflow"].strip()
+                            parts = raw.split()
+                            val = parts[0] if parts else raw
+                            unit = parts[1].upper() if len(parts) > 1 else None
+                            canonical_equipment_service.set_canonical_value(
+                                project_id,
+                                equipment_tag=r["equipment_tag"],
+                                attribute="airflow",
+                                value=val,
+                                unit=unit,
+                                source_note=canon_note or None,
+                                actor=st.session_state.get("actor", "local_user"),
+                            )
+                            saved += 1
+                        st.success(f"Canonical value saved for {saved} equipment tag(s).")
+                        st.rerun()
+
+    _render_uncertain_equipment_checklist(compare_id, rows)
+
+
+def _render_uncertain_equipment_checklist(
+    compare_id: str,
+    rows: list[dict[str, str]],
+) -> None:
+    uncertain = [
+        row
+        for row in rows
+        if row.get("status_class") in {"needs-review", "missing"}
+    ]
+    st.markdown("**Manual double-check checklist**")
+    if not uncertain:
+        st.success("No uncertain equipment rows detected in this compare result.")
+        return
+
+    st.caption(
+        "Use this to verify the rows the extraction could not confidently "
+        "match. Enter the true values from the drawings before relying on the "
+        "compare outcome."
+    )
+    checklist = pd.DataFrame(
+        [
+            {
+                "Checked?": False,
+                "Equipment": row["equipment_tag"],
+                "Extracted left": row["left_airflow"],
+                "Extracted right": row["right_airflow"],
+                "True left value": (
+                    "" if row["left_airflow"] == "TBD" else row["left_airflow"]
+                ),
+                "True right value": (
+                    "" if row["right_airflow"] == "TBD" else row["right_airflow"]
+                ),
+                "Final status": "Needs more review",
+                "Reviewer note": row["comment"],
+            }
+            for row in uncertain
+        ]
+    )
+    edited = st.data_editor(
+        checklist,
+        use_container_width=True,
+        hide_index=True,
+        num_rows="fixed",
+        key=f"cmp_uncertain_equipment_checklist_{compare_id}",
+        column_config={
+            "Checked?": st.column_config.CheckboxColumn(
+                help="Tick after you have manually checked the drawing values.",
+                width="small",
+            ),
+            "Equipment": st.column_config.TextColumn(disabled=True),
+            "Extracted left": st.column_config.TextColumn(disabled=True),
+            "Extracted right": st.column_config.TextColumn(disabled=True),
+            "True left value": st.column_config.TextColumn(
+                help="Enter the confirmed value from the left revision."
+            ),
+            "True right value": st.column_config.TextColumn(
+                help="Enter the confirmed value from the right revision."
+            ),
+            "Final status": st.column_config.SelectboxColumn(
+                options=[
+                    "Matches",
+                    "Changed",
+                    "Missing / N/A",
+                    "Needs more review",
+                ],
+                required=True,
+            ),
+            "Reviewer note": st.column_config.TextColumn(width="large"),
+        },
+    )
+    checked_count = int(edited["Checked?"].sum()) if not edited.empty else 0
+    st.caption(f"{checked_count} of {len(uncertain)} uncertain row(s) checked.")
 
 
 def _normalise_equipment_rows(raw_rows: list[dict[str, Any]]) -> list[dict[str, str]]:
