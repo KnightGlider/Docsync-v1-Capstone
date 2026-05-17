@@ -4817,9 +4817,16 @@ def navigate_with_prefill(
     prefill_key: str,
     prefill: dict,
 ) -> None:
-    """Navigate to a page and pre-populate a form through session state."""
+    """Navigate to a page and pre-populate a form through session state.
+
+    Uses ``_pending_nav`` rather than writing directly to the ``nav`` widget
+    key. Writing widget-bound keys after the widget has been instantiated
+    raises StreamlitAPIException in Streamlit ≥ 1.30. ``app.py`` reads
+    ``_pending_nav`` at the top of each run, before ``render_sidebar``
+    instantiates the radio, and applies it there safely.
+    """
     st.session_state[prefill_key] = prefill
-    st.session_state["nav"] = target_page
+    st.session_state["_pending_nav"] = target_page
     st.rerun()
 
 

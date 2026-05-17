@@ -84,6 +84,15 @@ def main() -> None:
     label_to_page = {
         (badge_label if page == "Review Queue" else page): page for page in PAGES
     }
+    # Honour deferred navigation from navigate_with_prefill. Setting "nav"
+    # must happen BEFORE render_sidebar instantiates the radio widget — doing
+    # it inside a button click handler (after the radio already rendered) raises
+    # StreamlitAPIException. navigate_with_prefill stores the target in
+    # "_pending_nav" and we apply it here on the next run.
+    pending_nav = st.session_state.pop("_pending_nav", None)
+    if pending_nav is not None:
+        st.session_state["nav"] = pending_nav
+
     current_nav = st.session_state.get("nav")
     if current_nav == "Review Queue" or (
         isinstance(current_nav, str) and current_nav.startswith("🔴 Review Queue")

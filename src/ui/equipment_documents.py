@@ -469,7 +469,16 @@ def _render_document_groups(
 
         card_parts.append("</div>")
         st.markdown("\n".join(card_parts), unsafe_allow_html=True)
+
+        # Build a {doc_id: display_label} map for all documents that mention this tag.
+        doc_labels: dict[str, str] = {}
+        for doc_id, facts in doc_map.items():
+            fname = facts[0].filename or doc_id
+            rev = facts[0].revision or ""
+            doc_labels[doc_id] = f"{fname} (Rev {rev})" if rev else fname
+
         action_a, action_b, action_c = st.columns([1, 2, 2])
+
         if action_a.button(
             "🔍",
             key=f"eqdoc_drawer_{_tag_key(tag)}",
@@ -477,17 +486,42 @@ def _render_document_groups(
             use_container_width=True,
         ):
             show_tag_360(project_id, tag)
-        if action_b.button(
-            f"Open {next(iter(doc_map.values()))[0].filename or 'source'}",
-            key=f"src_link_{_tag_key(tag)}_{next(iter(doc_map.keys()))}",
-            use_container_width=True,
-        ):
-            first_doc_id = next(iter(doc_map.keys()))
-            navigate_with_prefill(
-                "Document Register",
-                "register_prefill",
-                {"document_id": first_doc_id},
-            )
+
+        # Document chooser — show a selectbox when the tag appears in 2+ docs,
+        # otherwise a single button labelled with that one document's name.
+        with action_b:
+            if len(doc_labels) == 1:
+                sole_doc_id = next(iter(doc_labels))
+                if st.button(
+                    f"Open {doc_labels[sole_doc_id]}",
+                    key=f"src_link_{_tag_key(tag)}_{sole_doc_id}",
+                    use_container_width=True,
+                ):
+                    navigate_with_prefill(
+                        "Document Register",
+                        "register_prefill",
+                        {"document_id": sole_doc_id},
+                    )
+            else:
+                # Multiple documents — let the user choose which one to open.
+                chosen_doc_id = st.selectbox(
+                    "Open drawing",
+                    options=list(doc_labels.keys()),
+                    format_func=lambda k: doc_labels[k],
+                    key=f"src_doc_pick_{_tag_key(tag)}",
+                    label_visibility="collapsed",
+                )
+                if st.button(
+                    "Open selected drawing ↗",
+                    key=f"src_link_open_{_tag_key(tag)}",
+                    use_container_width=True,
+                ):
+                    navigate_with_prefill(
+                        "Document Register",
+                        "register_prefill",
+                        {"document_id": chosen_doc_id},
+                    )
+
         if action_c.button(
             "+ RFI about this tag",
             key=f"eqdoc_tag_rfi_{_tag_key(tag)}",
