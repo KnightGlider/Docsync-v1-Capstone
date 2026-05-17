@@ -11,13 +11,17 @@ actions; the canonical value is shown alongside document evidence.
 
 from __future__ import annotations
 
+import base64
 from collections import Counter, defaultdict
 from collections.abc import Mapping
 from html import escape
+from pathlib import Path
 
 import streamlit as st
 
 from src.domain.errors import AppError
+from src.persistence.db import get_conn
+from src.persistence.repositories import documents_get
 from src.services import canonical_equipment_service, register_service
 from src.ui._components import navigate_with_prefill
 from src.ui._drawers import show_tag_360
@@ -38,6 +42,76 @@ _EQUIPMENT_TYPE_OPTIONS = [
 
 def _tag_key(tag: str) -> str:
     return "".join(ch if ch.isalnum() else "_" for ch in tag)
+
+
+# ---------------------------------------------------------------------------
+# Inline drawing viewer
+# ---------------------------------------------------------------------------
+
+def _get_stored_path(doc_id: str) -> str | None:
+    """Fetch a document's stored_path from the DB by document_id."""
+    try:
+        with get_conn() as conn:
+            row = documents_get(conn, doc_id)
+        return row["stored_path"] if row else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+@st.cache_data(show_spinner=False)
+def _encode_pdf_cached(path_str: str, _mtime_ns: int, _size: int) -> str | None:
+    """Read and base64-encode a PDF for inline embedding (cached by mtime + size)."""
+    try:
+        return base64.b64encode(Path(path_str).read_bytes()).decode("ascii")
+    except OSError:
+        return None
+
+
+def _render_inline_viewer(stored_path: str, key: str) -> None:
+    """Render a document inline — PDF iframe, image, or 'preview unavailable' notice."""
+    path = Path(stored_path)
+    suffix = path.suffix.lower()
+
+    if not path.exists() or not path.is_file():
+        st.warning("File is not available on disk.", icon="⚠️")
+        return
+
+    with st.container(border=True):
+        name_col, size_col = st.columns([3, 1])
+        name_col.caption(f"📄 {path.name}")
+        size_col.caption(f"{path.stat().st_size / 1024:.1f} KB")
+
+        if suffix == ".pdf":
+            try:
+                st_info = path.stat()
+                encoded = _encode_pdf_cached(
+                    str(path), st_info.st_mtime_ns, st_info.st_size
+                )
+            except OSError as exc:
+                st.error(f"Could not read PDF: {exc}")
+                return
+            if encoded is None:
+                st.error("Could not read PDF.")
+                return
+            st.markdown(
+                f"""
+                <iframe
+                    src="data:application/pdf;base64,{encoded}#toolbar=1&navpanes=0"
+                    style="width:100%;height:680px;border:1px solid #D8E0EA;
+                           border-radius:8px;background:#F8FAFC;"
+                    title="PDF preview"
+                ></iframe>
+                """,
+                unsafe_allow_html=True,
+            )
+        elif suffix in {".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp"}:
+            st.image(str(path), use_container_width=True)
+        else:
+            st.info(
+                f"Inline preview is not available for **{suffix}** files. "
+                "Open the Document Register to download or view it there.",
+                icon="ℹ️",
+            )
 
 
 def _require_project() -> str | None:
@@ -477,6 +551,10 @@ def _render_document_groups(
             rev = facts[0].revision or ""
             doc_labels[doc_id] = f"{fname} (Rev {rev})" if rev else fname
 
+        # Session state key tracking which doc is currently previewed for this tag.
+        preview_state_key = f"eqdoc_preview_{_tag_key(tag)}"
+        open_doc_id: str | None = st.session_state.get(preview_state_key)
+
         action_a, action_b, action_c = st.columns([1, 2, 2])
 
         if action_a.button(
@@ -487,40 +565,45 @@ def _render_document_groups(
         ):
             show_tag_360(project_id, tag)
 
-        # Document chooser — show a selectbox when the tag appears in 2+ docs,
-        # otherwise a single button labelled with that one document's name.
+        # Inline drawing viewer — single doc: one toggle button.
+        # Multiple docs: selectbox to choose + toggle button.
         with action_b:
             if len(doc_labels) == 1:
                 sole_doc_id = next(iter(doc_labels))
+                is_open = open_doc_id == sole_doc_id
+                btn_label = (
+                    f"▲ Close drawing"
+                    if is_open
+                    else f"📄 View {doc_labels[sole_doc_id]}"
+                )
                 if st.button(
-                    f"Open {doc_labels[sole_doc_id]}",
-                    key=f"src_link_{_tag_key(tag)}_{sole_doc_id}",
+                    btn_label,
+                    key=f"src_view_{_tag_key(tag)}_{sole_doc_id}",
                     use_container_width=True,
                 ):
-                    navigate_with_prefill(
-                        "Document Register",
-                        "register_prefill",
-                        {"document_id": sole_doc_id},
+                    st.session_state[preview_state_key] = (
+                        None if is_open else sole_doc_id
                     )
+                    st.rerun()
             else:
-                # Multiple documents — let the user choose which one to open.
                 chosen_doc_id = st.selectbox(
-                    "Open drawing",
+                    "Choose drawing",
                     options=list(doc_labels.keys()),
                     format_func=lambda k: doc_labels[k],
                     key=f"src_doc_pick_{_tag_key(tag)}",
                     label_visibility="collapsed",
                 )
+                is_open = open_doc_id == chosen_doc_id
+                btn_label = "▲ Close drawing" if is_open else "📄 View drawing"
                 if st.button(
-                    "Open selected drawing ↗",
-                    key=f"src_link_open_{_tag_key(tag)}",
+                    btn_label,
+                    key=f"src_view_open_{_tag_key(tag)}",
                     use_container_width=True,
                 ):
-                    navigate_with_prefill(
-                        "Document Register",
-                        "register_prefill",
-                        {"document_id": chosen_doc_id},
+                    st.session_state[preview_state_key] = (
+                        None if is_open else chosen_doc_id
                     )
+                    st.rerun()
 
         if action_c.button(
             "+ RFI about this tag",
@@ -535,6 +618,16 @@ def _render_document_groups(
                     "related_equipment_tag": tag,
                 },
             )
+
+        # Inline viewer — rendered below the action row when toggled on.
+        if open_doc_id and open_doc_id in doc_labels:
+            stored_path = _get_stored_path(open_doc_id)
+            if stored_path:
+                _render_inline_viewer(stored_path, key=f"eqdoc_viewer_{_tag_key(tag)}")
+            else:
+                st.warning(
+                    "Could not locate the file for this document.", icon="⚠️"
+                )
 
     st.markdown("</div>", unsafe_allow_html=True)
 
