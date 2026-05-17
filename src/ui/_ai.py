@@ -4,12 +4,15 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping
 from typing import Any
+import time
 
 import streamlit as st
 
 from src import config
 from src.domain.errors import AppError
 from src.services import ai_workflow_service, local_ai_service
+
+from typing import Iterator
 
 
 def setup_commands() -> None:
@@ -62,6 +65,29 @@ python -m streamlit run app.py""",
     )
 
 
+def _clear_panel_state(key: str) -> None:
+    """Remove AI panel draft state after a successful save."""
+    for k in list(st.session_state.keys()):
+        if k.startswith(key) and k != key:
+            del st.session_state[k]
+
+
+def _cached_ai_status():
+    """Check AI backend status at most once per 30 seconds per session.
+
+    Avoids expensive HTTP calls to Ollama on every Streamlit rerun.
+    """
+    now = time.monotonic()
+    cache_key = "_ai_status_cache"
+    cache_ts_key = "_ai_status_ts"
+    if now - st.session_state.get(cache_ts_key, 0) < 30:
+        return st.session_state.get(cache_key)
+    result = local_ai_service.check_status()
+    st.session_state[cache_key] = result
+    st.session_state[cache_ts_key] = now
+    return result
+
+
 def _active_model_name() -> str:
     """Return the display name of whichever AI model is currently configured."""
     if config.settings.ai_backend == "gemini":
@@ -73,7 +99,7 @@ def _active_model_name() -> str:
 
 def render_ai_status(compact: bool = True) -> bool:
     """Show AI backend readiness and setup guidance. Returns True if ready."""
-    status = local_ai_service.check_status()
+    status = _cached_ai_status()
     backend = config.settings.ai_backend
     if backend == "gemini":
         backend_label, infra_label = "Gemini API", "Google"
@@ -159,7 +185,7 @@ def render_ai_draft(
         if show_status:
             ready = render_ai_status(compact=True)
         else:
-            ready = local_ai_service.check_status().available
+            ready = _cached_ai_status().available
         if not ready:
             return None
 
@@ -189,24 +215,72 @@ def render_ai_draft(
                 resolved_context = (
                     context_builder() if context_builder is not None else context
                 )
-                with st.spinner(f"Asking {_active_model_name()}..."):
-                    result = ai_workflow_service.run_task(
-                        project_id,
-                        task,
-                        resolved_context,
-                        actor=config.settings.default_actor,
-                        user_instruction=user_instruction,
+
+                # Try to use streaming for freeform tasks; fall back to blocking for strict-JSON
+                try:
+                    task_id = (
+                        task
+                        if isinstance(task, ai_workflow_service.AiWorkflowTask)
+                        else ai_workflow_service.AiWorkflowTask(task)
                     )
+                    if task_id in ai_workflow_service._STREAMABLE_TASKS:
+                        # Streaming path
+                        placeholder = st.empty()
+                        collected = []
+
+                        def _stream():  # noqa: E731
+                            for chunk in ai_workflow_service.run_task_stream(
+                                project_id,
+                                task_id,
+                                resolved_context,
+                                actor=config.settings.default_actor,
+                                user_instruction=user_instruction,
+                            ):
+                                collected.append(chunk)
+                                yield chunk
+
+                        placeholder.write_stream(_stream())
+                        result_content = "".join(collected)
+                        # For streamed results, we need to fetch audit metadata separately
+                        # The audit row was already emitted by run_task_stream
+                        st.session_state.pop(f"{key}_editor", None)
+                        st.session_state[key] = result_content
+                        st.session_state[f"{key}_model"] = _active_model_name()
+                    else:
+                        # Blocking path for strict-JSON tasks
+                        with st.spinner(f"Asking {_active_model_name()}..."):
+                            result = ai_workflow_service.run_task(
+                                project_id,
+                                task,
+                                resolved_context,
+                                actor=config.settings.default_actor,
+                                user_instruction=user_instruction,
+                            )
+                        st.session_state.pop(f"{key}_editor", None)
+                        st.session_state[key] = result.content
+                        st.session_state[f"{key}_audit_id"] = result.audit_id
+                        st.session_state[f"{key}_model"] = result.model
+                except Exception:  # noqa: BLE001
+                    # Fall back to blocking if streaming fails
+                    with st.spinner(f"Asking {_active_model_name()}..."):
+                        result = ai_workflow_service.run_task(
+                            project_id,
+                            task,
+                            resolved_context,
+                            actor=config.settings.default_actor,
+                            user_instruction=user_instruction,
+                        )
+                    st.session_state.pop(f"{key}_editor", None)
+                    st.session_state[key] = result.content
+                    st.session_state[f"{key}_audit_id"] = result.audit_id
+                    st.session_state[f"{key}_model"] = result.model
+
             except AppError as exc:
                 st.error(exc.message)
                 return None
             except Exception as exc:  # noqa: BLE001
                 st.error(f"Unexpected local AI error: {exc}")
                 return None
-            st.session_state.pop(f"{key}_editor", None)
-            st.session_state[key] = result.content
-            st.session_state[f"{key}_audit_id"] = result.audit_id
-            st.session_state[f"{key}_model"] = result.model
             st.toast(
                 "Draft generated. Review and edit, then save through the form. "
                 "Only an `ai_assist` audit row was written."

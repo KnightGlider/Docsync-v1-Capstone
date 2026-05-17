@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from sqlalchemy import Connection, or_, select
+from sqlalchemy import Connection, func, or_, select
 
 from src.persistence.schema import (
     action_items,
@@ -17,13 +17,19 @@ from src.persistence.schema import (
     commissioning_refrigerant_records,
     compare_runs,
     defects,
+    document_placeholders,
+    document_series,
     document_versions,
     documents,
+    equipment_document_facts,
     equipment_schedule,
     projects,
     rfis,
     tag_mappings,
     tag_runs,
+    task_checklist_items,
+    timeline_tasks,
+    timelines,
 )
 
 # --- projects ---------------------------------------------------------------
@@ -48,6 +54,56 @@ def projects_get_by_name(conn: Connection, name: str) -> dict[str, Any] | None:
 def projects_list(conn: Connection) -> list[dict[str, Any]]:
     result = conn.execute(select(projects).order_by(projects.c.name.asc()))
     return [dict(m) for m in result.mappings().all()]
+
+
+def projects_get_dashboard_summary(
+    conn: Connection, project_id: str, ai_assist_cutoff_iso: str
+) -> dict[str, Any]:
+    """Consolidated KPI counts + recent events — all counts in one UNION ALL round-trip."""
+    from sqlalchemy import text as sa_text
+
+    counts_sql = sa_text("""
+        SELECT 'documents'       AS kind, COUNT(*) AS n
+          FROM documents         WHERE project_id = :pid
+        UNION ALL
+        SELECT 'open_rfis',      COUNT(*) FROM rfis
+          WHERE project_id = :pid AND status != 'Closed'
+        UNION ALL
+        SELECT 'open_defects',   COUNT(*) FROM defects
+          WHERE project_id = :pid AND status != 'Closed'
+        UNION ALL
+        SELECT 'open_actions',   COUNT(*) FROM action_items
+          WHERE project_id = :pid AND status NOT IN ('Done', 'Cancelled')
+        UNION ALL
+        SELECT 'ai_assists',     COUNT(*) FROM audit_events
+          WHERE project_id = :pid AND event_type = 'ai_assist'
+        UNION ALL
+        SELECT 'ai_assists_last_30', COUNT(*) FROM audit_events
+          WHERE project_id = :pid AND event_type = 'ai_assist'
+            AND occurred_at >= :cutoff
+    """)
+    counts = {
+        row[0]: (row[1] or 0)
+        for row in conn.execute(counts_sql, {"pid": project_id, "cutoff": ai_assist_cutoff_iso}).fetchall()
+    }
+
+    recent_stmt = (
+        select(audit_events)
+        .where(audit_events.c.project_id == project_id)
+        .order_by(audit_events.c.occurred_at.desc())
+        .limit(10)
+    )
+    recent = [dict(m) for m in conn.execute(recent_stmt).mappings().all()]
+
+    return {
+        "documents": counts.get("documents", 0),
+        "open_rfis": counts.get("open_rfis", 0),
+        "open_defects": counts.get("open_defects", 0),
+        "open_actions": counts.get("open_actions", 0),
+        "ai_assists": counts.get("ai_assists", 0),
+        "ai_assists_last_30": counts.get("ai_assists_last_30", 0),
+        "recent_events": recent,
+    }
 
 
 # --- documents --------------------------------------------------------------
@@ -84,6 +140,8 @@ def documents_list(
     discipline: str | None = None,
     status: str | None = None,
     family_id: str | None = None,
+    series_id: str | None = None,
+    placeholder_id: str | None = None,
     search: str | None = None,
     ai_priority: str | None = None,
     limit: int = 50,
@@ -95,6 +153,10 @@ def documents_list(
         stmt = stmt.where(documents.c.status == status)
     if family_id is not None:
         stmt = stmt.where(documents.c.family_id == family_id)
+    if series_id is not None:
+        stmt = stmt.where(documents.c.series_id == series_id)
+    if placeholder_id is not None:
+        stmt = stmt.where(documents.c.placeholder_id == placeholder_id)
     if ai_priority == "__UNRANKED__":
         stmt = stmt.where(
             or_(documents.c.ai_priority.is_(None), documents.c.ai_priority == "")
@@ -181,6 +243,250 @@ def documents_distinct_families(
     )
     result = conn.execute(stmt)
     return [r[0] for r in result.all()]
+
+
+# --- document library -------------------------------------------------------
+
+
+def document_series_insert(conn: Connection, row: dict[str, Any]) -> None:
+    conn.execute(document_series.insert().values(**row))
+
+
+def document_series_get(
+    conn: Connection, series_id: str
+) -> dict[str, Any] | None:
+    result = conn.execute(
+        select(document_series).where(document_series.c.series_id == series_id)
+    )
+    mapping = result.mappings().first()
+    return dict(mapping) if mapping else None
+
+
+def document_series_update(
+    conn: Connection, series_id: str, fields: dict[str, Any]
+) -> None:
+    if not fields:
+        return
+    conn.execute(
+        document_series.update()
+        .where(document_series.c.series_id == series_id)
+        .values(**fields)
+    )
+
+
+def document_series_find(
+    conn: Connection,
+    project_id: str,
+    name: str,
+    parent_series_id: str | None,
+) -> dict[str, Any] | None:
+    stmt = (
+        select(document_series)
+        .where(document_series.c.project_id == project_id)
+        .where(document_series.c.name == name)
+        .where(document_series.c.trashed_at.is_(None))
+    )
+    if parent_series_id is None:
+        stmt = stmt.where(document_series.c.parent_series_id.is_(None))
+    else:
+        stmt = stmt.where(document_series.c.parent_series_id == parent_series_id)
+    mapping = conn.execute(stmt).mappings().first()
+    return dict(mapping) if mapping else None
+
+
+def document_series_list(
+    conn: Connection, project_id: str, *, include_trashed: bool = False
+) -> list[dict[str, Any]]:
+    stmt = (
+        select(document_series)
+        .where(document_series.c.project_id == project_id)
+        .order_by(
+            document_series.c.parent_series_id.is_not(None).asc(),
+            document_series.c.name.asc(),
+        )
+    )
+    if not include_trashed:
+        stmt = stmt.where(document_series.c.trashed_at.is_(None))
+    result = conn.execute(stmt)
+    return [dict(m) for m in result.mappings().all()]
+
+
+def documents_for_series_ids(
+    conn: Connection, project_id: str, series_ids: list[str]
+) -> list[dict[str, Any]]:
+    if not series_ids:
+        return []
+    stmt = (
+        select(documents)
+        .where(documents.c.project_id == project_id)
+        .where(documents.c.series_id.in_(series_ids))
+        .order_by(documents.c.updated_at.desc())
+    )
+    result = conn.execute(stmt)
+    return [dict(m) for m in result.mappings().all()]
+
+
+def document_placeholders_insert(conn: Connection, row: dict[str, Any]) -> None:
+    conn.execute(document_placeholders.insert().values(**row))
+
+
+def document_placeholders_get(
+    conn: Connection, placeholder_id: str
+) -> dict[str, Any] | None:
+    result = conn.execute(
+        select(document_placeholders).where(
+            document_placeholders.c.placeholder_id == placeholder_id
+        )
+    )
+    mapping = result.mappings().first()
+    return dict(mapping) if mapping else None
+
+
+def document_placeholders_find(
+    conn: Connection,
+    project_id: str,
+    series_id: str,
+    family_id: str | None,
+    title: str | None = None,
+) -> dict[str, Any] | None:
+    stmt = (
+        select(document_placeholders)
+        .where(document_placeholders.c.project_id == project_id)
+        .where(document_placeholders.c.series_id == series_id)
+    )
+    if family_id:
+        stmt = stmt.where(document_placeholders.c.family_id == family_id)
+    elif title:
+        stmt = stmt.where(document_placeholders.c.title == title)
+    else:
+        return None
+    mapping = conn.execute(stmt).mappings().first()
+    return dict(mapping) if mapping else None
+
+
+def document_placeholders_update(
+    conn: Connection, placeholder_id: str, fields: dict[str, Any]
+) -> None:
+    if not fields:
+        return
+    conn.execute(
+        document_placeholders.update()
+        .where(document_placeholders.c.placeholder_id == placeholder_id)
+        .values(**fields)
+    )
+
+
+def document_placeholders_list(
+    conn: Connection,
+    project_id: str,
+    series_id: str | None = None,
+    *,
+    include_trashed: bool = False,
+) -> list[dict[str, Any]]:
+    stmt = select(document_placeholders).where(
+        document_placeholders.c.project_id == project_id
+    )
+    if series_id is not None:
+        stmt = stmt.where(document_placeholders.c.series_id == series_id)
+    if not include_trashed:
+        stmt = stmt.where(document_placeholders.c.trashed_at.is_(None))
+    stmt = stmt.order_by(document_placeholders.c.title.asc())
+    result = conn.execute(stmt)
+    return [dict(m) for m in result.mappings().all()]
+
+
+def equipment_document_facts_replace_for_document(
+    conn: Connection, document_id: str, rows: list[dict[str, Any]]
+) -> None:
+    conn.execute(
+        equipment_document_facts.delete().where(
+            equipment_document_facts.c.document_id == document_id
+        )
+    )
+    if rows:
+        conn.execute(equipment_document_facts.insert(), rows)
+
+
+def equipment_document_facts_for_document(
+    conn: Connection, project_id: str, document_id: str
+) -> list[dict[str, Any]]:
+    stmt = (
+        select(equipment_document_facts)
+        .where(equipment_document_facts.c.project_id == project_id)
+        .where(equipment_document_facts.c.document_id == document_id)
+        .order_by(
+            equipment_document_facts.c.equipment_tag.asc(),
+            equipment_document_facts.c.attribute.asc(),
+        )
+    )
+    result = conn.execute(stmt)
+    return [dict(m) for m in result.mappings().all()]
+
+
+def equipment_facts_for_tag(
+    conn: Connection, project_id: str, equipment_tag: str
+) -> list[dict[str, Any]]:
+    stmt = (
+        select(equipment_document_facts)
+        .where(equipment_document_facts.c.project_id == project_id)
+        .where(equipment_document_facts.c.equipment_tag == equipment_tag)
+    )
+    result = conn.execute(stmt)
+    return [dict(m) for m in result.mappings().all()]
+
+
+def equipment_document_facts_search(
+    conn: Connection,
+    project_id: str,
+    *,
+    equipment_tag: str | None = None,
+    equipment_type: str | None = None,
+) -> list[dict[str, Any]]:
+    stmt = (
+        select(
+            equipment_document_facts,
+            documents.c.filename.label("filename"),
+            documents.c.title.label("document_title"),
+            documents.c.current_rev.label("revision"),
+            document_series.c.name.label("series_name"),
+            document_placeholders.c.title.label("placeholder_title"),
+        )
+        .select_from(
+            equipment_document_facts.join(
+                documents,
+                equipment_document_facts.c.document_id == documents.c.document_id,
+            )
+            .outerjoin(
+                document_series,
+                documents.c.series_id == document_series.c.series_id,
+            )
+            .outerjoin(
+                document_placeholders,
+                documents.c.placeholder_id == document_placeholders.c.placeholder_id,
+            )
+        )
+        .where(equipment_document_facts.c.project_id == project_id)
+        .where(documents.c.status != "Void")
+        .where(
+            or_(
+                document_series.c.series_id.is_(None),
+                document_series.c.trashed_at.is_(None),
+            )
+        )
+    )
+    if equipment_tag:
+        stmt = stmt.where(
+            equipment_document_facts.c.equipment_tag.like(f"%{equipment_tag}%")
+        )
+    if equipment_type:
+        stmt = stmt.where(equipment_document_facts.c.equipment_type == equipment_type)
+    stmt = stmt.order_by(
+        equipment_document_facts.c.equipment_tag.asc(),
+        documents.c.filename.asc(),
+        equipment_document_facts.c.attribute.asc(),
+    )
+    result = conn.execute(stmt)
+    return [dict(m) for m in result.mappings().all()]
 
 
 # --- compare_runs -----------------------------------------------------------
@@ -370,7 +676,7 @@ def audit_events_list(
     if event_types:
         stmt = stmt.where(audit_events.c.event_type.in_(event_types))
     if actor:
-        stmt = stmt.where(audit_events.c.actor.like(f"%{actor}%"))
+        stmt = stmt.where(audit_events.c.actor.like(f"{actor}%"))
     if occurred_after_iso:
         stmt = stmt.where(audit_events.c.occurred_at >= occurred_after_iso)
     if occurred_before_iso:
@@ -549,3 +855,151 @@ def action_list(
     )
     result = conn.execute(stmt)
     return [dict(m) for m in result.mappings().all()]
+
+
+# --- timelines -----------------------------------------------------------------
+
+
+def timeline_insert(conn: Connection, row: dict[str, Any]) -> None:
+    conn.execute(timelines.insert().values(**row))
+
+
+def timeline_get(conn: Connection, timeline_id: str) -> dict[str, Any] | None:
+    result = conn.execute(
+        select(timelines).where(timelines.c.timeline_id == timeline_id)
+    )
+    mapping = result.mappings().first()
+    return dict(mapping) if mapping else None
+
+
+def timeline_list(conn: Connection, project_id: str) -> list[dict[str, Any]]:
+    stmt = (
+        select(timelines)
+        .where(timelines.c.project_id == project_id)
+        .order_by(timelines.c.created_at.asc())
+    )
+    result = conn.execute(stmt)
+    return [dict(m) for m in result.mappings().all()]
+
+
+def timeline_delete(conn: Connection, timeline_id: str) -> None:
+    conn.execute(timelines.delete().where(timelines.c.timeline_id == timeline_id))
+
+
+# --- timeline_tasks ------------------------------------------------------------
+
+
+def timeline_task_insert(conn: Connection, row: dict[str, Any]) -> None:
+    conn.execute(timeline_tasks.insert().values(**row))
+
+
+def timeline_task_get(conn: Connection, task_id: str) -> dict[str, Any] | None:
+    result = conn.execute(
+        select(timeline_tasks).where(timeline_tasks.c.task_id == task_id)
+    )
+    mapping = result.mappings().first()
+    return dict(mapping) if mapping else None
+
+
+def timeline_task_update(
+    conn: Connection, task_id: str, fields: dict[str, Any]
+) -> None:
+    if not fields:
+        return
+    conn.execute(
+        timeline_tasks.update()
+        .where(timeline_tasks.c.task_id == task_id)
+        .values(**fields)
+    )
+
+
+def timeline_task_delete(conn: Connection, task_id: str) -> None:
+    conn.execute(
+        timeline_tasks.delete().where(timeline_tasks.c.task_id == task_id)
+    )
+
+
+def timeline_task_list(
+    conn: Connection,
+    project_id: str,
+    *,
+    timeline_id: str | None = None,
+    status_filter: str | None = None,
+    task_type_filter: str | None = None,
+) -> list[dict[str, Any]]:
+    stmt = select(timeline_tasks).where(
+        timeline_tasks.c.project_id == project_id
+    )
+    if timeline_id is not None:
+        stmt = stmt.where(timeline_tasks.c.timeline_id == timeline_id)
+    if status_filter is not None:
+        stmt = stmt.where(timeline_tasks.c.status == status_filter)
+    if task_type_filter is not None:
+        stmt = stmt.where(timeline_tasks.c.task_type == task_type_filter)
+    stmt = stmt.order_by(
+        timeline_tasks.c.start_date.asc(),
+        timeline_tasks.c.sort_order.asc(),
+        timeline_tasks.c.title.asc(),
+    )
+    result = conn.execute(stmt)
+    return [dict(m) for m in result.mappings().all()]
+
+
+# --- task_checklist_items ------------------------------------------------------
+
+
+def checklist_insert(conn: Connection, row: dict[str, Any]) -> None:
+    conn.execute(task_checklist_items.insert().values(**row))
+
+
+def checklist_get(conn: Connection, item_id: str) -> dict[str, Any] | None:
+    result = conn.execute(
+        select(task_checklist_items).where(
+            task_checklist_items.c.item_id == item_id
+        )
+    )
+    mapping = result.mappings().first()
+    return dict(mapping) if mapping else None
+
+
+def checklist_update(
+    conn: Connection, item_id: str, fields: dict[str, Any]
+) -> None:
+    if not fields:
+        return
+    conn.execute(
+        task_checklist_items.update()
+        .where(task_checklist_items.c.item_id == item_id)
+        .values(**fields)
+    )
+
+
+def checklist_delete(conn: Connection, item_id: str) -> None:
+    conn.execute(
+        task_checklist_items.delete().where(
+            task_checklist_items.c.item_id == item_id
+        )
+    )
+
+
+def checklist_list(
+    conn: Connection, task_id: str
+) -> list[dict[str, Any]]:
+    stmt = (
+        select(task_checklist_items)
+        .where(task_checklist_items.c.task_id == task_id)
+        .order_by(
+            task_checklist_items.c.sort_order.asc(),
+            task_checklist_items.c.created_at.asc(),
+        )
+    )
+    result = conn.execute(stmt)
+    return [dict(m) for m in result.mappings().all()]
+
+
+def checklist_delete_all(conn: Connection, task_id: str) -> None:
+    conn.execute(
+        task_checklist_items.delete().where(
+            task_checklist_items.c.task_id == task_id
+        )
+    )

@@ -163,7 +163,9 @@ def test_compare_metadata_diff_includes_status_change(project_id, monkeypatch):
         CompareRequest(left_version_id=left.version_id, right_version_id=right.version_id),
     )
     fields = {c.field: (c.before, c.after) for c in result.summary.metadata_changes}
-    assert fields.get("status") == ("Draft", "Issued")
+    # Register placeholders now automatically supersede older current
+    # revisions when a newer revision is uploaded into the same family.
+    assert fields.get("status") == ("Superseded", "Issued")
 
 
 # ---------- FR-4.3 text diff completed branch -----------------------------

@@ -11,13 +11,17 @@ actions; the canonical value is shown alongside document evidence.
 
 from __future__ import annotations
 
-from collections import defaultdict
+from collections import Counter, defaultdict
+from collections.abc import Mapping
 from html import escape
 
 import streamlit as st
 
 from src.domain.errors import AppError
 from src.services import canonical_equipment_service, register_service
+from src.ui._components import navigate_with_prefill
+from src.ui._drawers import show_tag_360
+from src.ui._pickers import equipment_tag_picker
 
 _EQUIPMENT_TYPE_OPTIONS = [
     "(any)",
@@ -30,6 +34,10 @@ _EQUIPMENT_TYPE_OPTIONS = [
     "Humidifier",
     "Controls/BMS",
 ]
+
+
+def _tag_key(tag: str) -> str:
+    return "".join(ch if ch.isalnum() else "_" for ch in tag)
 
 
 def _require_project() -> str | None:
@@ -150,7 +158,7 @@ def _render_open_conflicts_panel(
                         chosen_idx = st.selectbox(
                             "Adopt value from document",
                             range(len(option_labels)),
-                            format_func=lambda i: option_labels[i],
+                            format_func=lambda i, labels=option_labels: labels[i],
                             key=f"resolve_pick_{conflict.conflict_id}",
                         )
                         chosen_value, _, chosen_fact_id = options[chosen_idx]
@@ -193,7 +201,64 @@ def _render_open_conflicts_panel(
                         )
                         st.rerun()
 
+            numeric_options = [
+                (float(value.split()[0].replace(",", "")), fact_id)
+                for value, _, fact_id in options
+                if value.split()
+                and value.split()[0].replace(",", "").replace(".", "", 1).replace("-", "", 1).isdigit()
+            ]
+            if numeric_options:
+                preset_a, preset_b = st.columns(2)
+                if preset_a.button(
+                    "Set max",
+                    key=f"preset_max_{conflict.conflict_id}",
+                    use_container_width=True,
+                ):
+                    max_val, source_fact_id = max(numeric_options, key=lambda item: item[0])
+                    canonical_equipment_service.set_canonical_value(
+                        project_id,
+                        equipment_tag=tag,
+                        attribute=attr,
+                        value=str(max_val),
+                        source_fact_id=source_fact_id,
+                        source_note="Preset: maximum observed value",
+                        actor=st.session_state.get("actor", "local_user"),
+                    )
+                    st.rerun()
+                if preset_b.button(
+                    "Set mean",
+                    key=f"preset_mean_{conflict.conflict_id}",
+                    use_container_width=True,
+                ):
+                    mean_val = round(
+                        sum(value for value, _ in numeric_options)
+                        / len(numeric_options),
+                        2,
+                    )
+                    canonical_equipment_service.set_canonical_value(
+                        project_id,
+                        equipment_tag=tag,
+                        attribute=attr,
+                        value=str(mean_val),
+                        source_note="Preset: mean observed value",
+                        actor=st.session_state.get("actor", "local_user"),
+                    )
+                    st.rerun()
+
             st.divider()
+            if st.button(
+                "+ RFI about conflict",
+                key=f"eqdoc_rfi_{_tag_key(tag)}_{conflict.conflict_id}",
+            ):
+                navigate_with_prefill(
+                    "RFIs",
+                    "rfi_create_prefill",
+                    {
+                        "title": f"Conflicting values for {tag}",
+                        "query_text": f"Review conflicting {attr} values for {tag}.",
+                        "related_equipment_tag": tag,
+                    },
+                )
 
 
 def _render_raw_conflicts(raw_conflicts: list[dict]) -> None:
@@ -269,51 +334,175 @@ def _render_set_canonical_form(project_id: str, facts) -> None:
                 st.rerun()
 
 
-def _render_document_groups(facts, canonical_lookup: dict) -> None:
+def _extract_level(tag: str) -> str:
+    """Extract the floor/zone segment from an equipment tag, e.g. FCU-BM-01 → BM."""
+    parts = tag.split("-")
+    return parts[1] if len(parts) >= 3 else "Other"
+
+
+def _render_document_groups(
+    project_id: str,
+    facts,
+    canonical_lookup: dict,
+    level_filter: str = "(all levels)",
+    attribute_filter: set[str] | None = None,
+    sort_by: str = "Tag",
+    conflict_count_map: Mapping[str, int] | None = None,
+) -> None:
     if not facts:
         st.info(
             "No indexed equipment evidence matches this search. Upload or re-upload "
             "text-extractable documents in the Document Register to populate it."
         )
         return
-    grouped = defaultdict(list)
-    for fact in facts:
-        grouped[(fact.equipment_tag, fact.document_id)].append(fact)
 
-    for (tag, _document_id), rows in grouped.items():
-        first = rows[0]
-        with st.container(border=True):
-            st.markdown(
-                f"""
-                <div class="ds-register-title-row">
-                    <div>
-                        <h3>{escape(tag)}</h3>
-                        <span>{escape(first.filename or 'Unknown file')} · {escape(first.series_name or 'Unfiled')} · Rev {escape(first.revision or '—')}</span>
-                    </div>
-                </div>
-                """,
-                unsafe_allow_html=True,
+    # Group: tag → document_id → [facts]
+    by_tag: dict[str, dict[str, list]] = defaultdict(lambda: defaultdict(list))
+    for fact in facts:
+        if attribute_filter and fact.attribute not in attribute_filter:
+            continue
+        by_tag[fact.equipment_tag][fact.document_id].append(fact)
+
+    # Apply level filter
+    if level_filter and level_filter != "(all levels)":
+        by_tag = {t: d for t, d in by_tag.items() if _extract_level(t) == level_filter}
+
+    if not by_tag:
+        st.info("No equipment matches the selected level filter.")
+        return
+
+    st.markdown('<div class="ds-equip-results">', unsafe_allow_html=True)
+
+    conflict_count_map = conflict_count_map or {}
+    tags = sorted(by_tag.keys())
+    if sort_by == "Conflict count":
+        tags = sorted(tags, key=lambda tag: conflict_count_map.get(tag, 0), reverse=True)
+
+    for tag in tags:
+        doc_map = by_tag[tag]
+        doc_count = len(doc_map)
+        all_attrs = {
+            f.attribute
+            for docs in doc_map.values()
+            for f in docs
+            if f.attribute != "mentioned"
+        }
+
+        chip_html = (
+            f'<span class="ds-equip-chip">{doc_count} doc{"s" if doc_count != 1 else ""}</span>'
+            f'<span class="ds-equip-chip">{len(all_attrs)} attr{"s" if len(all_attrs) != 1 else ""}</span>'
+        )
+
+        card_parts = [
+            '<div class="ds-equip-tag-card">',
+            '  <div class="ds-equip-tag-header">',
+            f'    <div class="ds-equip-tag-name">{escape(tag)}</div>',
+            f'    <div class="ds-equip-tag-chips">{chip_html}</div>',
+            '  </div>',
+        ]
+
+        for _doc_id, rows in sorted(doc_map.items(), key=lambda x: x[1][0].filename or ""):
+            first = rows[0]
+            fname = escape(first.filename or "Unknown file")
+            series = escape(first.series_name or "Unfiled")
+            rev = escape(first.revision or "—")
+
+            doc_icon = (
+                '<svg class="ds-equip-doc-icon" viewBox="0 0 16 16" fill="none">'
+                '<rect x="2" y="1" width="10" height="14" rx="1.5" stroke="currentColor" stroke-width="1.5"/>'
+                '<path d="M5 5h6M5 8h6M5 11h3" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/>'
+                "</svg>"
             )
-            table_rows = []
+
+            rows_html = ""
             for f in rows:
-                val_str = f"{f.value} {f.unit or ''}".strip()
+                val_str = escape(f"{f.value} {f.unit or ''}".strip())
                 canon = canonical_lookup.get((f.equipment_tag, f.attribute))
                 if canon:
-                    canon_str = f"{canon.value} {canon.unit or ''}".strip()
-                    canon_match = "✅" if canon.value.strip().upper() == f.value.strip().upper() else "⚠️"
-                    canon_col = f"{canon_match} {canon_str}"
+                    canon_str = escape(f"{canon.value} {canon.unit or ''}".strip())
+                    if canon.value.strip().upper() == f.value.strip().upper():
+                        canon_cell = f'<span class="ds-equip-canon ds-equip-canon--match">✓ {canon_str}</span>'
+                    else:
+                        canon_cell = f'<span class="ds-equip-canon ds-equip-canon--diff">⚠ {canon_str}</span>'
                 else:
-                    canon_col = "—"
-                table_rows.append(
-                    {
-                        "Attribute": f.attribute,
-                        "Value": val_str,
-                        "Canonical": canon_col,
-                        "Evidence": f.evidence or "",
-                        "Confidence": f"{f.confidence:.0%}",
-                    }
+                    canon_cell = '<span class="ds-equip-canon ds-equip-canon--none">—</span>'
+
+                evid = escape(f.evidence or "")
+                conf_pct = f"{f.confidence:.0%}"
+                conf_cls = (
+                    "high" if f.confidence >= 0.85
+                    else ("med" if f.confidence >= 0.70 else "low")
                 )
-            st.dataframe(table_rows, use_container_width=True, hide_index=True)
+                mentioned_cls = " mentioned" if f.attribute == "mentioned" else ""
+
+                rows_html += (
+                    f'<tr class="ds-equip-fact-row{mentioned_cls}">'
+                    f'  <td class="ds-equip-fact-attr">{escape(f.attribute)}</td>'
+                    f'  <td class="ds-equip-fact-value">{val_str}</td>'
+                    f'  <td>{canon_cell}</td>'
+                    f'  <td class="ds-equip-fact-evidence" title="{evid}">{evid}</td>'
+                    f'  <td class="ds-equip-fact-conf ds-equip-conf--{conf_cls}">{conf_pct}</td>'
+                    f'</tr>'
+                )
+
+            card_parts += [
+                '  <div class="ds-equip-doc-row">',
+                '    <div class="ds-equip-doc-header">',
+                f'      {doc_icon}',
+                f'      <span class="ds-equip-doc-name" title="{fname}">{fname}</span>',
+                f'      <span class="ds-equip-doc-series">{series}</span>',
+                f'      <span class="ds-equip-doc-rev">Rev {rev}</span>',
+                '    </div>',
+                '    <table class="ds-equip-fact-table">',
+                '      <colgroup>',
+                '        <col style="width:13%"><col style="width:12%">',
+                '        <col style="width:15%"><col style="width:53%"><col style="width:7%">',
+                '      </colgroup>',
+                '      <thead><tr>',
+                '        <th>Attribute</th><th>Value</th>',
+                '        <th>Canonical</th><th>Evidence</th><th>Conf.</th>',
+                '      </tr></thead>',
+                f'      <tbody>{rows_html}</tbody>',
+                '    </table>',
+                '  </div>',
+            ]
+
+        card_parts.append("</div>")
+        st.markdown("\n".join(card_parts), unsafe_allow_html=True)
+        action_a, action_b, action_c = st.columns([1, 2, 2])
+        if action_a.button(
+            "🔍",
+            key=f"eqdoc_drawer_{_tag_key(tag)}",
+            help=f"Show everything about {tag}",
+            use_container_width=True,
+        ):
+            show_tag_360(project_id, tag)
+        if action_b.button(
+            f"Open {next(iter(doc_map.values()))[0].filename or 'source'}",
+            key=f"src_link_{_tag_key(tag)}_{next(iter(doc_map.keys()))}",
+            use_container_width=True,
+        ):
+            first_doc_id = next(iter(doc_map.keys()))
+            navigate_with_prefill(
+                "Document Register",
+                "register_prefill",
+                {"document_id": first_doc_id},
+            )
+        if action_c.button(
+            "+ RFI about this tag",
+            key=f"eqdoc_tag_rfi_{_tag_key(tag)}",
+            use_container_width=True,
+        ):
+            navigate_with_prefill(
+                "RFIs",
+                "rfi_create_prefill",
+                {
+                    "title": f"Equipment evidence query: {tag}",
+                    "related_equipment_tag": tag,
+                },
+            )
+
+    st.markdown("</div>", unsafe_allow_html=True)
 
 
 def render() -> None:
@@ -322,12 +511,16 @@ def render() -> None:
     if not project_id:
         return
 
-    col_tag, col_type = st.columns([2, 1])
-    query = col_tag.text_input(
-        "Equipment tag",
-        placeholder="e.g. AHU-01 or FCU-L03-01",
-        key="equip_doc_tag_query",
-    )
+    col_tag, col_type, col_level = st.columns([2, 1, 1])
+    with col_tag:
+        prefill = st.session_state.pop("eqdoc_prefill", None) or {}
+        query = equipment_tag_picker(
+            project_id,
+            key="eqdoc_tag_filter",
+            label="Equipment tag",
+            value=prefill.get("equipment_tag", ""),
+            allow_freetype=True,
+        )
     equipment_type = col_type.selectbox(
         "Equipment type",
         _EQUIPMENT_TYPE_OPTIONS,
@@ -343,6 +536,30 @@ def render() -> None:
         st.error(exc.message)
         return
 
+    # Derive available levels from current facts so the filter stays in sync
+    available_levels = sorted(
+        {_extract_level(f.equipment_tag) for f in facts if len(f.equipment_tag.split("-")) >= 3}
+    )
+    level_filter = col_level.selectbox(
+        "Level / Zone",
+        ["(all levels)"] + available_levels,
+        key="equip_doc_level_filter",
+    )
+    all_attributes = sorted({f.attribute for f in facts})
+    filter_cols = st.columns([2, 1])
+    attribute_pick = filter_cols[0].multiselect(
+        "Filter by attribute",
+        options=all_attributes,
+        default=all_attributes,
+        key="equip_doc_attribute_filter",
+    )
+    sort_by = filter_cols[1].radio(
+        "Sort by",
+        ["Tag", "Conflict count"],
+        horizontal=True,
+        key="equip_doc_sort_by",
+    )
+
     raw_conflicts = register_service.equipment_document_conflicts(facts)
     open_conflicts = canonical_equipment_service.get_open_conflicts(project_id)
 
@@ -350,6 +567,11 @@ def render() -> None:
     if query:
         tag_upper = query.strip().upper()
         open_conflicts = [c for c in open_conflicts if c.equipment_tag == tag_upper]
+    conflict_count_map = Counter(c.equipment_tag for c in open_conflicts)
+    if attribute_pick:
+        picked = set(attribute_pick)
+        facts = [f for f in facts if f.attribute in picked]
+        open_conflicts = [c for c in open_conflicts if c.attribute in picked]
 
     # Build canonical lookup for the current search scope
     all_canonical = canonical_equipment_service.get_canonical_values(project_id)
@@ -367,4 +589,12 @@ def render() -> None:
     _render_open_conflicts_panel(project_id, open_conflicts, facts)
     _render_raw_conflicts(raw_conflicts)
     _render_set_canonical_form(project_id, facts)
-    _render_document_groups(facts, canonical_lookup)
+    _render_document_groups(
+        project_id,
+        facts,
+        canonical_lookup,
+        level_filter=level_filter,
+        attribute_filter=set(attribute_pick),
+        sort_by=sort_by,
+        conflict_count_map=conflict_count_map,
+    )

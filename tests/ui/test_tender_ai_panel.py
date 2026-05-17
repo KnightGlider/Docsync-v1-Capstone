@@ -44,6 +44,7 @@ def test_tender_ai_panel_renders_when_ollama_unavailable(
     app.run()
 
     assert not app.exception
-    assert any("Tender Quote Review" in node.value for node in app.header)
+    # Page header now rendered via st.markdown (ds-page-head).
+    assert any("Tender Quote Review" in node.value for node in app.markdown)
     assert any("AI: tender quote compliance" in node.value for node in app.markdown)
     assert any("Local AI is disabled" in node.value for node in app.warning)

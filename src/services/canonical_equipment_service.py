@@ -116,28 +116,53 @@ def _fetch_canonical_joined(conn: Any, where_clause: Any) -> list[dict]:
 # ---------------------------------------------------------------------------
 
 
-def scan_conflicts(project_id: str, actor: str = "system") -> list[EquipmentConflictRecord]:
+def scan_conflicts(
+    project_id: str,
+    actor: str = "system",
+    *,
+    equipment_tags: list[str] | None = None,
+) -> list[EquipmentConflictRecord]:
     """Detect cross-document conflicts and persist new ones to `equipment_conflict_records`.
 
     Idempotent: if an open record already exists for a project/tag/attribute
     triple, a second call does not create a duplicate.  Returns the full list
     of *open* conflict records for the project after the scan.
+
+    Pass `equipment_tags` to restrict the scan to a subset of tags — useful
+    after saving reviewed facts for just a few pieces of equipment.
     """
     from src.services import register_service  # local import to break circular
 
     correlation_id = new_correlation_id()
     all_facts = register_service.search_equipment_documents(project_id)
+    if equipment_tags is not None:
+        tag_set = set(equipment_tags)
+        all_facts = [f for f in all_facts if f.equipment_tag in tag_set]
     detected = register_service.equipment_document_conflicts(all_facts)
 
     now = _now_iso_utc()
     new_count = 0
 
     with get_conn() as conn:
+        # Bulk-fetch all existing open conflicts for this project in one query
+        # instead of issuing one SELECT per detected conflict.
+        existing_open: set[tuple[str, str]] = set()
+        if detected:
+            rows = conn.execute(
+                sa.select(
+                    equipment_conflict_records.c.equipment_tag,
+                    equipment_conflict_records.c.attribute,
+                ).where(
+                    equipment_conflict_records.c.project_id == project_id,
+                    equipment_conflict_records.c.status == "open",
+                )
+            ).fetchall()
+            existing_open = {(r[0], r[1]) for r in rows}
+
         for conflict in detected:
             tag = conflict["equipment_tag"]
             attr = conflict["attribute"]
-            existing = _open_conflict_for(conn, project_id, tag, attr)
-            if existing:
+            if (tag, attr) in existing_open:
                 continue
             conn.execute(
                 equipment_conflict_records.insert().values(

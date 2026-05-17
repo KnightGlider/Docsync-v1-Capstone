@@ -74,13 +74,21 @@ def _today_utc() -> date:
 
 
 def _validate_items(items: list[ProcurementItem]) -> None:
-    """Catch validation rules Pydantic doesn't (whitespace-only names)."""
+    """Catch validation rules Pydantic doesn't (whitespace-only names, duplicates)."""
+    seen_names: set[str] = set()
     for i, item in enumerate(items):
         if not item.item_name or not item.item_name.strip():
             raise ValidationError(
                 f"Item #{i + 1}: item_name must not be blank.",
                 {"field": "item_name", "index": i},
             )
+        name_lower = item.item_name.strip().lower()
+        if name_lower in seen_names:
+            raise ValidationError(
+                f"Item #{i + 1}: Duplicate item name {item.item_name.strip()!r}.",
+                {"field": "item_name", "index": i},
+            )
+        seen_names.add(name_lower)
 
 
 def _signed_amount(event: CashflowEvent) -> float:

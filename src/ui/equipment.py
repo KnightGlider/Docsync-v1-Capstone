@@ -29,11 +29,14 @@ from src.infrastructure.equipment_io import read_equipment_csv
 from src.infrastructure.fmt import fmt_date_au
 from src.services import (
     ai_workflow_service,
+    canonical_equipment_service,
     defect_service,
     equipment_service,
     rfi_service,
 )
 from src.ui import _ai
+from src.ui._components import navigate_with_prefill
+from src.ui._drawers import show_tag_360
 
 _EDITABLE_COLUMNS = (
     "tag",
@@ -60,21 +63,31 @@ def _require_project() -> str | None:
 def _render_page_header() -> None:
     st.markdown(
         """
-        <div class="ds-page-head">
-          <div>
-            <div class="ds-page-kicker">Equipment Schedule</div>
-            <h1>Equipment tag command board</h1>
-            <div class="ds-page-copy">
-              Maintain HVAC equipment tags, normalize supplier schedules, and
-              inspect linked RFIs and defects without leaving the schedule view.
+        <section class="ds-page-head">
+          <div class="ds-page-head-body">
+            <div class="ds-page-icon">
+                <svg viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg">
+                    <circle cx="12" cy="12" r="3"/>
+                    <path d="M12 2v3M12 19v3M2 12h3M19 12h3"/>
+                    <path d="M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M5.6 18.4l2.1-2.1M16.3 7.7l2.1-2.1"/>
+                    <circle cx="12" cy="12" r="7" opacity="0.20"/>
+                </svg>
+            </div>
+            <div style="flex: 1; min-width: 0;">
+              <div class="ds-page-kicker">Equipment Schedule</div>
+              <h1>Equipment tag command board</h1>
+              <div class="ds-page-copy">
+                Maintain HVAC equipment tags, normalize supplier schedules, and
+                inspect linked RFIs and defects without leaving the schedule view.
+              </div>
             </div>
           </div>
-          <div class="ds-page-meta">
+          <aside class="ds-page-meta">
             <strong>Upsert by tag</strong><br/>
             CSV import and grid saves update matching tags while preserving the
             audit trail.
-          </div>
-        </div>
+          </aside>
+        </section>
         """,
         unsafe_allow_html=True,
     )
@@ -464,18 +477,75 @@ def _grid_editor(project_id: str, current: list[EquipmentItem]) -> None:
     note_col.caption("Save writes reviewed grid rows only; AI output is advisory.")
 
 
-def _linked_records_panel(project_id: str, current: list[EquipmentItem]) -> None:
+def _linked_records_panel(
+    project_id: str,
+    current: list[EquipmentItem],
+    conflict_tags: set[str] | None = None,
+) -> None:
     if not current:
         return
     _render_panel_title(
         "Linked records",
         "RFIs and defects connected to the selected equipment tag.",
     )
+    conflict_tags = conflict_tags or set()
+    tag_labels = {
+        item.tag: f"Red conflict - {item.tag}" if item.tag in conflict_tags else item.tag
+        for item in current
+    }
     tag = st.selectbox(
         "Equipment tag",
         options=[item.tag for item in current],
+        format_func=lambda value: tag_labels.get(value, value),
         key="equip_linked_tag",
     )
+    if tag in conflict_tags:
+        st.error("This tag has an open equipment evidence conflict.")
+    c1, c2, c3, c4, c5 = st.columns(5)
+    if c1.button("+ RFI", key=f"equip_rfi_{tag}", use_container_width=True):
+        navigate_with_prefill(
+            "RFIs",
+            "rfi_create_prefill",
+            {
+                "title": f"Equipment query: {tag}",
+                "related_equipment_tag": tag,
+            },
+        )
+    if c2.button("+ Defect", key=f"equip_def_{tag}", use_container_width=True):
+        navigate_with_prefill(
+            "Defects",
+            "defect_create_prefill",
+            {
+                "title": f"Defect: {tag}",
+                "equipment_tag": tag,
+            },
+        )
+    if c3.button("+ Action", key=f"equip_act_{tag}", use_container_width=True):
+        navigate_with_prefill(
+            "Action Register",
+            "action_create_prefill",
+            {
+                "title": f"Action: {tag}",
+                "description": f"Follow up equipment tag {tag}.",
+            },
+        )
+    if c4.button(
+        "🔍",
+        key=f"equip_drawer_{tag}",
+        help=f"Show everything about {tag}",
+        use_container_width=True,
+    ):
+        show_tag_360(project_id, tag)
+    if c5.button(
+        "Search docs",
+        key=f"eq_search_{tag}",
+        use_container_width=True,
+    ):
+        navigate_with_prefill(
+            "Equipment Document Search",
+            "eqdoc_prefill",
+            {"equipment_tag": tag},
+        )
     try:
         rfis = [
             r for r in rfi_service.list(project_id)
@@ -529,7 +599,6 @@ def _linked_records_panel(project_id: str, current: list[EquipmentItem]) -> None
 
 
 def render() -> None:
-    st.header("Equipment Schedule")
     _render_page_header()
     project_id = _require_project()
     if not project_id:
@@ -537,9 +606,11 @@ def render() -> None:
 
     try:
         current = equipment_service.list_equipment(project_id)
+        conflicts = canonical_equipment_service.get_open_conflicts(project_id)
     except AppError as exc:
         st.error(exc.message)
         return
+    conflict_tags = {c.equipment_tag for c in conflicts}
 
     with st.container(border=True):
         _render_panel_title(
@@ -572,4 +643,4 @@ def render() -> None:
         )
     if current:
         with st.container(border=True):
-            _linked_records_panel(project_id, current)
+            _linked_records_panel(project_id, current, conflict_tags)

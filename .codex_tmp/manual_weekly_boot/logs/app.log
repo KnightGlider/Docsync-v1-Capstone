@@ -1,0 +1,2 @@
+{"asctime": "2026-05-10 15:50:43,361", "levelname": "INFO", "name": "src.services.project_service", "correlation_id": "711c6e28998a", "message": "project_create", "taskName": null, "project_id": "proj_PZGIJSB3FJCFZNAITY4MOD4FWE"}
+{"asctime": "2026-05-10 15:50:43,415", "levelname": "INFO", "name": "src.services.weekly_checkin_service", "correlation_id": "bada7e8996f3", "message": "weekly_checkin_save", "taskName": null, "audit_id": "audit_JMA74EUP7VBQHL3LDZEQFVCXSQ", "project_id": "proj_PZGIJSB3FJCFZNAITY4MOD4FWE", "note_date": "2026-05-10"}

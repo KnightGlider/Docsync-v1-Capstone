@@ -7,29 +7,30 @@ AI-assist activity.
 
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from html import escape
+import time
 
 import streamlit as st
 
 from src import config
 from src.domain.errors import AppError
-from src.domain.models import DocumentFilters, ProjectCreate
+from src.domain.models import ProjectCreate
 from src.infrastructure.fmt import fmt_datetime_au
 from src.services import (
-    action_service,
-    ai_workflow_service,
     audit_service,
-    defect_service,
+    ai_workflow_service,
     demo_service,
     project_service,
-    register_service,
-    rfi_service,
+    review_queue_service,
 )
 from src.ui import _ai
+from src.ui._components import navigate_with_prefill
 
 _FORM_OPEN_KEY = "home_new_project_open"
 _DEMO_SUMMARY_KEY = "home_demo_summary"
+_PROJECTS_CACHE_KEY = "_home_projects_cache"
+_PROJECTS_CACHE_TS = "_home_projects_ts"
 
 
 def _render_dashboard_header(current: object | None, project_count: int) -> None:
@@ -108,6 +109,9 @@ def _render_new_project_form() -> None:
         st.success(f"Project '{project.name}' created.")
         st.session_state["sel_project_id"] = project.project_id
         st.session_state[_FORM_OPEN_KEY] = False
+        # Invalidate the 60-second project list cache so the new project
+        # appears immediately on the next render (M3 fix).
+        st.session_state.pop(_PROJECTS_CACHE_TS, None)
         st.rerun()
 
 
@@ -180,37 +184,25 @@ def _render_quick_actions() -> None:
     st.rerun()
 
 
+def _get_projects_cached():
+    """Fetch projects list with 60-second session-state cache."""
+    now = time.monotonic()
+    if now - st.session_state.get(_PROJECTS_CACHE_TS, 0) < 60:
+        return st.session_state.get(_PROJECTS_CACHE_KEY, [])
+    projects = project_service.list_projects()
+    st.session_state[_PROJECTS_CACHE_KEY] = projects
+    st.session_state[_PROJECTS_CACHE_TS] = now
+    return projects
+
+
 def _collect_home_metrics(project_id: str) -> dict:
-    all_docs = register_service.list_documents(
-        project_id, DocumentFilters(limit=500)
+    # Use the consolidated dashboard summary to reduce DB connections.
+    cutoff_iso = (
+        (datetime.now(UTC) - timedelta(days=30))
+        .isoformat()
+        .replace("+00:00", "Z")
     )
-    open_rfis = rfi_service.list(project_id)
-    open_rfis_count = sum(1 for r in open_rfis if r["status"] != "Closed")
-    all_defects = defect_service.list(project_id)
-    open_defects_count = sum(1 for d in all_defects if d["status"] != "Closed")
-    all_actions = action_service.list(project_id)
-    open_actions_count = sum(
-        1 for a in all_actions if a["status"] not in ("Done", "Cancelled")
-    )
-    ai_assists = audit_service.list_events(
-        project_id=project_id, event_types=["ai_assist"], limit=2000
-    )
-    recent_cutoff = datetime.now(UTC) - timedelta(days=30)
-    ai_assists_last_30 = sum(
-        1
-        for event in ai_assists
-        if event.occurred_at.astimezone(UTC) >= recent_cutoff
-    )
-    recent_events = audit_service.list_events(project_id=project_id, limit=10)
-    return {
-        "documents": len(all_docs),
-        "open_rfis": open_rfis_count,
-        "open_defects": open_defects_count,
-        "open_actions": open_actions_count,
-        "ai_assists": len(ai_assists),
-        "ai_assists_last_30": ai_assists_last_30,
-        "recent_events": recent_events,
-    }
+    return project_service.get_dashboard_summary(project_id, cutoff_iso)
 
 
 def _render_kpis(metrics: dict) -> None:
@@ -224,29 +216,128 @@ def _render_kpis(metrics: dict) -> None:
         unsafe_allow_html=True,
     )
     col1, col2, col3 = st.columns(3)
-    col1.metric("Documents", metrics["documents"], help="Registered documents")
-    col2.metric("Open RFIs", metrics["open_rfis"], help="RFIs not yet closed")
-    col3.metric(
-        "Open Defects",
-        metrics["open_defects"],
-        help="Defects not yet closed",
-    )
-    col4, col5 = st.columns(2)
-    col4.metric(
-        "Open Actions",
-        metrics["open_actions"],
-        help="Action items not Done or Cancelled",
-    )
-    col5.metric(
-        "AI assists",
-        metrics["ai_assists"],
-        delta=f"+{metrics['ai_assists_last_30']} in last 30 days",
-        help=(
-            "Lifetime count of `ai_assist` audit events for this project. "
-            "The delta counts successful local-AI drafts in the last 30 days. "
-            "AI never saves project records itself."
-        ),
-    )
+    with col1:
+        st.metric("Documents", metrics["documents"], help="Registered documents")
+        if st.button("View Register", key="home_kpi_docs_btn", use_container_width=True):
+            navigate_with_prefill("Document Register", "register_prefill", {})
+    with col2:
+        st.metric("Open RFIs", metrics["open_rfis"], help="RFIs not yet closed")
+        if st.button("View RFIs", key="home_kpi_rfis_btn", use_container_width=True):
+            navigate_with_prefill("RFIs", "rfis_prefill", {"status_filter": "Open"})
+    with col3:
+        st.metric(
+            "Open Defects",
+            metrics["open_defects"],
+            help="Defects not yet closed",
+        )
+        if st.button(
+            "View Defects",
+            key="home_kpi_defects_btn",
+            use_container_width=True,
+        ):
+            navigate_with_prefill(
+                "Defects", "defects_prefill", {"status_filter": "Open"}
+            )
+    col4, col5, col6 = st.columns(3)
+    with col4:
+        st.metric(
+            "Open Actions",
+            metrics["open_actions"],
+            help="Action items not Done or Cancelled",
+        )
+        if st.button(
+            "View Actions",
+            key="home_kpi_actions_btn",
+            use_container_width=True,
+        ):
+            navigate_with_prefill(
+                "Action Register", "actions_prefill", {"status_filter": "Open"}
+            )
+    with col5:
+        st.metric(
+            "AI assists",
+            metrics["ai_assists"],
+            delta=f"+{metrics['ai_assists_last_30']} in last 30 days",
+            help=(
+                "Lifetime count of `ai_assist` audit events for this project. "
+                "The delta counts successful local-AI drafts in the last 30 days. "
+                "AI never saves project records itself."
+            ),
+        )
+        if st.button(
+            "Open AI Assistant",
+            key="home_kpi_ai_btn",
+            use_container_width=True,
+        ):
+            st.session_state["nav"] = "Local AI Assistant"
+            st.rerun()
+    with col6:
+        st.metric(
+            "Needs Attention",
+            metrics.get("attention_count", 0),
+            help=(
+                "Open equipment conflicts, overdue RFIs, critical/high defects, "
+                "and past-due actions. Go to Review Queue for details."
+            ),
+        )
+        if st.button(
+            "Review Queue",
+            key="home_kpi_review_btn",
+            use_container_width=True,
+        ):
+            st.session_state["nav"] = "Review Queue"
+            st.rerun()
+
+
+def _render_continue_strip(project_id: str) -> None:
+    try:
+        recent = audit_service.list_events(project_id, limit=3)
+    except AppError as exc:
+        st.caption(f"Recent shortcuts unavailable: {exc.message}")
+        return
+    if not recent:
+        return
+
+    page_map = {
+        "compare_run": "Revision Compare",
+        "compare_export": "Revision Compare",
+        "rfi_create": "RFIs",
+        "rfi_patch": "RFIs",
+        "defect_create": "Defects",
+        "defect_patch": "Defects",
+        "action_create": "Action Register",
+        "action_patch": "Action Register",
+        "tag_approve": "Tag Reconciliation",
+        "tag_import": "Tag Reconciliation",
+        "pack_generate": "Commissioning",
+        "equipment_import": "Equipment Schedule",
+        "ai_assist": "Local AI Assistant",
+    }
+    shortcuts = [(event, page_map.get(event.event_type)) for event in recent]
+    shortcuts = [(event, page) for event, page in shortcuts if page]
+    if not shortcuts:
+        return
+
+    st.markdown("**Continue where you left off**")
+    cols = st.columns(len(shortcuts))
+    for i, (event, page) in enumerate(shortcuts):
+        label = f"{event.event_type.replace('_', ' ').title()} -> {page}"
+        if cols[i].button(label, key=f"continue_strip_{i}", use_container_width=True):
+            st.session_state["nav"] = page
+            st.rerun()
+
+
+def _render_today_focus(project_id: str) -> None:
+    with st.expander("Today's focus", expanded=False):
+        today_key = f"focus_note_{project_id}_{date.today().isoformat()}"
+        note = st.text_area(
+            "Notes for today (auto-saved to session)",
+            value=st.session_state.get(today_key, ""),
+            key=f"focus_ta_{project_id}",
+            height=100,
+            placeholder="What needs to happen today?",
+        )
+        st.session_state[today_key] = note
 
 
 def _render_recent_activity(events: list) -> None:
@@ -354,8 +445,60 @@ def _summarise_event(event_type: str, payload: dict) -> str:
     return ""
 
 
+def _build_status_report(project, metrics: dict) -> str:
+    today = date.today()
+    recent = metrics.get("recent_events", [])
+    lines = [
+        f"# Project Status Report — {escape(project.name)}",
+        f"",
+        f"**Generated:** {today.strftime('%d/%m/%Y')}  ",
+        f"**Client:** {escape(project.client or '—')}  ",
+        f"**Package:** {escape(project.package_code or '—')}",
+        f"",
+        f"---",
+        f"",
+        f"## Key Performance Indicators",
+        f"",
+        f"| Metric | Value |",
+        f"|--------|-------|",
+        f"| Documents registered | {metrics['documents']} |",
+        f"| Open RFIs | {metrics['open_rfis']} |",
+        f"| Open Defects | {metrics['open_defects']} |",
+        f"| Open Actions | {metrics['open_actions']} |",
+        f"| Needs Attention | {metrics.get('attention_count', 0)} |",
+        f"| AI assists (lifetime) | {metrics['ai_assists']} |",
+        f"| AI assists (last 30 days) | {metrics['ai_assists_last_30']} |",
+        f"",
+        f"---",
+        f"",
+        f"## Recent Activity",
+        f"",
+    ]
+    if recent:
+        for ev in recent[:10]:
+            if isinstance(ev, dict):
+                ts = ev.get("occurred_at", "")[:10]
+                etype = ev.get("event_type", "")
+                actor = ev.get("actor", "")
+            else:
+                ts = str(getattr(ev, "occurred_at", ""))[:10]
+                etype = str(getattr(ev, "event_type", ""))
+                actor = str(getattr(ev, "actor", ""))
+            lines.append(f"- `{ts}` **{etype}** by {actor}")
+    else:
+        lines.append("_No recent activity._")
+    lines += [
+        f"",
+        f"---",
+        f"",
+        f"_This report was generated by DocSync Scheduler on {today.strftime('%d/%m/%Y')}._",
+        f"_All AI outputs in this project are advisory drafts only._",
+    ]
+    return "\n".join(lines)
+
+
 def render() -> None:
-    projects = project_service.list_projects()
+    projects = _get_projects_cached()
     selected = st.session_state.get("sel_project_id")
     current = None
     if projects:
@@ -384,7 +527,21 @@ def render() -> None:
         return
 
     metrics = _collect_home_metrics(selected)
+    metrics["attention_count"] = review_queue_service.count_attention_items(selected)
     _render_kpis(metrics)
+
+    if current is not None:
+        report_md = _build_status_report(current, metrics)
+        st.download_button(
+            "⬇ Download Status Report (.md)",
+            data=report_md,
+            file_name=f"status_report_{date.today():%Y%m%d}.md",
+            mime="text/markdown",
+            key="home_status_report_dl",
+        )
+
+    _render_continue_strip(selected)
+    _render_today_focus(selected)
 
     activity_col, health_col = st.columns([1.45, 1])
     with activity_col:

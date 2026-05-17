@@ -78,6 +78,13 @@ def _render_compare_with_equipment_review_for_test(project_id: str) -> None:
                     "status": "matches",
                     "comment": "Airflow value appears unchanged.",
                 },
+                {
+                    "equipment_tag": "FCU-L03-02",
+                    "left_airflow": "TBD",
+                    "right_airflow": "280 L/S",
+                    "status": "needs_review",
+                    "comment": "Left revision value was not clear in extracted text.",
+                },
             ],
         },
     )
@@ -151,3 +158,8 @@ def test_compare_ai_review_renders_coloured_equipment_table(
     assert "Changed" in markdown
     assert "FCU-L03-01" in markdown
     assert "Match" in markdown
+    assert "Manual double-check checklist" in markdown
+    # FCU-L03-02 is a "needs_review" row — it appears in the HTML equipment table
+    # (rendered via st.markdown) and in the checklist (st.data_editor, not captured
+    # by app.dataframe in Streamlit 1.56 testing API).
+    assert "FCU-L03-02" in markdown

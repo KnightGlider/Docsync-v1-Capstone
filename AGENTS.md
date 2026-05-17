@@ -53,7 +53,11 @@ with the current root files and update the build log when project state changes.
 | 12 | Document AI extraction backbone (Stage 2) | ✅ done | 19 green (16 ai_workflow + 2 register svc + 1 UI) | parser + smoke tested |
 | 13 | Stage 3 Gemma workflows | ✅ done | 11 green (9 ai_workflow + 2 UI; Compare smoke extended) | parser + smoke tested |
 
-Overall suite: 355 passed (UI mostly manual; Home, Local AI Assistant
+Overall suite size: 467 tests. Latest full run after UX Wave 3/4 wiring was
+465 passed / 2 failed, then the two Commissioning UI failures were fixed and
+verified with targeted tests. Do not rerun the full suite unless the user
+permits it; the user explicitly limited `tests/` to one run. Earlier baseline:
+355 passed (UI mostly manual; Home, Local AI Assistant
 cockpit, Audit, Compare, Tag, Procurement, RFI, Defects, and Commissioning
 AI panel `streamlit.testing` smoke tests cover unavailable-Ollama paths;
 Project Knowledge Chat has service + UI smoke coverage; Register now has
@@ -291,6 +295,13 @@ opt-in demo seed now covers the full walkthrough dataset including a
   freeform page with search-only mode plus evidence-grounded local AI answers
   using `[K#]` citations. Successful answers emit lightweight `ai_assist`
   metadata with `task=project_knowledge_chat`; prompts/responses are not stored.
+- **Project Knowledge weekly check-ins added.** `weekly_checkin_service` saves
+  reviewed weekly Markdown notes under
+  `data/projects/{project_id}/weekly_checkins/YYYY-MM-DD.md`, emits
+  `weekly_checkin_save`, and feeds those notes back into Project Knowledge
+  evidence automatically. The Project Knowledge page now has a Weekly Check-In
+  tab where Gemma can draft questions, summaries, risks, carry-overs, and
+  proposed Action Register rows; only user-approved actions are created.
 - **Gemma 4 default for knowledge chat.** `LOCAL_AI_MODEL` now defaults to
   `gemma4:e4b` in config/docs/UI for freeform project Q&A; `gemma3:4b` remains
   the lower-spec fallback via env override.
@@ -343,6 +354,22 @@ opt-in demo seed now covers the full walkthrough dataset including a
   upload regression, repository guard-clause coverage, and non-AI UI smoke
   regressions for Action Register null due dates and Commissioning project
   attachment isolation.
+- **Register Excel schedule indexing is table-aware.** Uploaded `.xlsx` files
+  now preview as raw visible sheet rows, and AHU-style transposed schedules are
+  indexed by reading equipment tags from column headings and the `Supply Air
+  Flow (l/s)` row as the total airflow fact. The Register equipment panel also
+  has a manual re-index action for already-uploaded files.
+- **Tag Reconciliation can use Register evidence.** The tag page now defaults
+  to selecting already-registered documents as Source A/B/C and builds dry-run
+  tag sources from saved `Equipment in file` facts, with the older upload-new-
+  files workflow still available as an alternate mode. The review area also
+  surfaces the selected equipment value facts and conflict count.
+- **CITC/ITP AI workflow hooks added.** `ai_workflow_service` now exposes
+  strict-JSON draft tasks for CITC gap filling and ITP drafting. Parsers strip
+  Gemma code fences, return safe empty shapes on malformed output, filter CITC
+  suggestions without required fields, and keep ITP hold-point changes to
+  upgrades only (`H > W > R > C`). Drafts remain review-only; `run_task` is the
+  only write path and records the existing lightweight `ai_assist` audit event.
 - **Revision Compare AI review enriched.** Compare summary JSON now stores
   capped left/right extracted text excerpts plus a deterministic
   `equipment_airflow_comparison` table when text extraction succeeds. The
@@ -357,6 +384,52 @@ opt-in demo seed now covers the full walkthrough dataset including a
   a coloured table with Match/Changed/Needs review/Missing counts, then shows
   Gemma's impact notes in compact cards with the raw draft collapsed for editing.
   Smoke-tested in `tests/ui/test_compare_ai_panel.py`.
+- **Document Register library model added.** Register uploads now assign
+  documents to preset/custom series and live placeholders. Uploading a newer
+  document into the same placeholder automatically marks the previous current
+  document as Superseded and mirrors generated library copies under
+  `data/projects/{project_id}/library/in_use/...` and `superseded/...` without
+  moving the authoritative managed upload. The Register UI can create series,
+  sub-series, and placeholders, and selected-document detail shows indexed
+  equipment facts.
+- **Equipment Document Search added.** New sidebar page searches indexed
+  equipment evidence across registered documents by tag/type and flags
+  non-corroborating values such as conflicting airflow figures. The first pass
+  uses deterministic text extraction on upload, not automatic Gemma writes, so
+  it stays auditable and works when Ollama is unavailable. Full suite now
+  passes at 378 tests.
+- **Register revision/trash/equipment extraction tightened.** Filename parsing
+  now recognises bracket revisions such as `11011[L]` as `RevL`. Register detail
+  can soft-trash a document, and the library manager can soft-trash a series
+  plus child series; documents become `Void`, live placeholders are cleared, and
+  equipment search facts are removed while managed files stay on disk for audit.
+  Upload-time equipment indexing is now stricter: only listed HVAC equipment
+  tags are indexed, flow values must appear on the same extracted-text line as
+  the tag, CHW/water schematics store `water_flow`, and broad random datapoints
+  such as BMS notes or untagged numbers are ignored.
+- **Register read-only file viewer added.** Selected documents now show a
+  preview in the inspector before the edit/supersede/trash controls. PDFs are
+  embedded, image files render inline, CSV/TSV and Excel sheets render as capped
+  dataframes, and text/DOCX-compatible files render as read-only extracted text.
+- **Excel preview/index fallback added.** `src/infrastructure/excel_tools.py`
+  reads `.xlsx` files through pandas when an engine is available and otherwise
+  falls back to direct worksheet XML parsing. Register equipment indexing now
+  flattens Excel rows before applying the same HVAC equipment fact extractor, so
+  equipment schedules can populate `Equipment in file` from spreadsheet uploads.
+- **Revision family matching and flow extraction refined.** Filename parsing now
+  treats spaced revision forms such as `Rev B` / `Revision B` as `RevB` and
+  removes them from the family key, so later uploads land in the existing
+  placeholder and supersede the old current document. Placeholder matching also
+  compares revision-stripped canonical keys to recover from older placeholder
+  names. HVAC flow extraction now assigns the nearest same-line flow to each
+  equipment tag and can attach a single adjacent-line flow when PDF extraction
+  splits a tag/value pair across lines.
+- **Register equipment facts are now reviewable.** The Register page displays
+  revision values without the `Rev` prefix, aggregates `Equipment in file` to
+  one editable row per equipment tag, allows rows to be kept/removed/edited, and
+  saves reviewed facts back to the same table used by Equipment Document Search.
+  Excel fallback parsing also handles sparse first rows so BMS/equipment
+  schedules with blank title rows still preview and index.
 
 ## Known Unresolved Spec Questions
 
@@ -379,5 +452,16 @@ Stages 1-3 of the Gemma feature brief are shipped: Action Register /
 `tasks_from_change`, the Register document-analysis backbone (Gap & Risk
 Scanner, Document Priority Ranking, HVAC Scope Extraction), plus Stage 3
 Schedule Impact Predictor, Tender Quote Compliance Checker, and Equipment
-Schedule Normalisation. Phase E test debt coverage is added. Suite is now
-355 passed.
+Schedule Normalisation. Phase E test debt coverage is added. The Register now
+has document series/placeholders, automatic supersede mirrors, equipment fact
+indexing, Equipment Document Search, soft-trash controls, bracket revision
+parsing, stricter HVAC-tagged flow extraction, and a read-only file viewer for
+selected documents. Suite was last fully green at 378 passed before the latest
+targeted Register refinements.
+
+UX Phases 1-5 recovery is now implemented through the service/component layer
+and Wave 3/4 UI wiring: Review Queue app/sidebar/Home wiring,
+`navigate_with_prefill`, chat bubble sidebar wiring, Register staged upload
+preview UI, sticky filters, picker wiring, cross-page deep links, and Equipment
+360 drawer triggers. Defect reported-by/closed-by and Action area widgets were
+not added because the current service/domain models do not expose those fields.

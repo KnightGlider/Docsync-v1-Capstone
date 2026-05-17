@@ -10,11 +10,13 @@ from __future__ import annotations
 
 import json
 import re
+import time
 import zipfile
 from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 from xml.etree import ElementTree
@@ -41,6 +43,11 @@ from src.persistence.schema import compare_runs
 from src.services import audit_service, local_ai_service
 
 log = get_logger(__name__)
+
+# Module-level cache: project_id -> (sources, monotonic_timestamp)
+# TTL of 120 s avoids re-querying 7 tables + audit service on every chat turn.
+_sources_cache: dict[str, tuple[list, float]] = {}
+_SOURCES_TTL = 120
 
 _MAX_TEXT_CHARS = 12000
 _MAX_EXCERPT_CHARS = 420
@@ -89,12 +96,27 @@ class KnowledgeAnswer:
     correlation_id: str | None
 
 
+def invalidate_sources_cache(project_id: str) -> None:
+    """Evict a project's cached sources immediately (call after writes)."""
+    _sources_cache.pop(project_id, None)
+
+
 def collect_sources(
     project_id: str,
     *,
     include_project_files: bool = False,
 ) -> list[KnowledgeSource]:
-    """Collect searchable project evidence without mutating app state."""
+    """Collect searchable project evidence without mutating app state.
+
+    Results are cached for _SOURCES_TTL seconds per project to avoid
+    re-querying 7+ tables on every chat turn. Pass include_project_files=True
+    to bypass the cache (directory walk is always slow and never cached).
+    """
+    if not include_project_files:
+        cached = _sources_cache.get(project_id)
+        if cached is not None and time.monotonic() - cached[1] < _SOURCES_TTL:
+            return cached[0]
+
     with get_conn() as conn:
         project = projects_get(conn, project_id)
         if project is None:
@@ -121,8 +143,11 @@ def collect_sources(
     sources.extend(_rfi_sources(rfi_rows))
     sources.extend(_defect_sources(defect_rows))
     sources.extend(_audit_sources(events))
+    sources.extend(_weekly_checkin_sources(project_id))
     if include_project_files:
         sources.extend(_project_file_sources(project))
+    else:
+        _sources_cache[project_id] = (sources, time.monotonic())
     return sources
 
 
@@ -360,7 +385,34 @@ def _compare_sources(rows: Sequence[Mapping[str, Any]]) -> list[KnowledgeSource]
     sources: list[KnowledgeSource] = []
     for row in rows:
         summary = _safe_read_summary(row.get("summary_path"))
-        text = _kv_text(
+        # Build a human-readable preamble so `_excerpt()` can extract a meaningful
+        # snippet. The raw JSON dump still follows for keyword searches.
+        prose_parts: list[str] = []
+        left_name = (
+            (summary or {}).get("left_filename")
+            or row.get("left_filename")
+            or "previous revision"
+        )
+        right_name = (
+            (summary or {}).get("right_filename")
+            or row.get("right_filename")
+            or "current revision"
+        )
+        left_rev = (summary or {}).get("left_revision") or row.get("left_revision") or "?"
+        right_rev = (summary or {}).get("right_revision") or row.get("right_revision") or "?"
+        prose_parts.append(
+            f"Revision comparison of {left_name} (rev {left_rev}) versus "
+            f"{right_name} (rev {right_rev})."
+        )
+        diff_status = row.get("text_diff_status")
+        if diff_status:
+            prose_parts.append(f"Text diff status: {diff_status}.")
+        if summary and isinstance(summary, Mapping):
+            preview = summary.get("text_diff_preview")
+            if isinstance(preview, str) and preview.strip():
+                prose_parts.append("Diff preview:\n" + preview[:2000])
+        text = "\n\n".join(prose_parts)
+        text += "\n\n" + _kv_text(
             {
                 "Compare ID": row.get("compare_id"),
                 "Text diff status": row.get("text_diff_status"),
@@ -598,6 +650,46 @@ def _compact_compare_summary(summary: Mapping[str, Any]) -> dict[str, Any]:
     return out
 
 
+def _weekly_checkin_sources(project_id: str) -> list[KnowledgeSource]:
+    from src.services import weekly_checkin_service
+
+    out = []
+    for note in weekly_checkin_service.list_notes(project_id):
+        out.append(
+            KnowledgeSource(
+                source_id=f"weekly:{note.note_date.isoformat()}",
+                source_type="weekly_checkin",
+                title=note.title,
+                citation=f"Weekly Check-In > {note.note_date.isoformat()}",
+                text=note.content,
+                path=note.path,
+                metadata={"note_date": note.note_date.isoformat()},
+            )
+        )
+    return out
+
+
+# Map query keywords to the `source_type` they should boost. Surfaces RFI /
+# Defect / etc. records ahead of unrelated Revision Compare records when the
+# user asks an entity-specific question like "Which RFIs are open?".
+_ENTITY_BOOST_MAP: dict[str, str] = {
+    "rfi": "rfi", "rfis": "rfi",
+    "defect": "defect", "defects": "defect", "punch": "defect",
+    "compare": "compare", "comparison": "compare", "revision": "compare",
+    "tag": "tag_reconciliation", "tags": "tag_reconciliation",
+    "equipment": "equipment", "ahu": "equipment", "fcu": "equipment",
+    "audit": "audit",
+    "document": "document", "documents": "document", "drawing": "document",
+    "commissioning": "commissioning_pack", "itp": "commissioning_pack",
+    "checkin": "weekly_checkin", "weekly": "weekly_checkin",
+}
+
+
+@lru_cache(maxsize=512)
+def _word_boundary_re(token: str) -> re.Pattern[str]:
+    return re.compile(rf"\b{re.escape(token)}\b")
+
+
 def _score_source(
     source: KnowledgeSource,
     haystack: str,
@@ -607,11 +699,19 @@ def _score_source(
     score = 0.0
     title = source.title.lower()
     citation = source.citation.lower()
+    boosted_types: set[str] = {
+        _ENTITY_BOOST_MAP[t] for t in tokens if t in _ENTITY_BOOST_MAP
+    }
+    if source.source_type in boosted_types:
+        score += 20
     for token in tokens:
-        if token in title:
+        pat = _word_boundary_re(token)
+        if pat.search(title):
             score += 8
-        if token in citation:
+        if pat.search(citation):
             score += 4
+        # Body still uses substring count — it's the bulk indicator and a single
+        # accidental substring hit is dampened by the cap of 12.
         score += min(haystack.count(token), 12)
     if len(phrase) >= 4 and phrase in haystack:
         score += 20
@@ -638,11 +738,16 @@ def _query_tokens(question: str) -> list[str]:
     stop = {
         "about",
         "after",
+        "are",
+        "be",
         "before",
         "does",
         "from",
         "have",
+        "how",
         "into",
+        "is",
+        "many",
         "that",
         "the",
         "this",

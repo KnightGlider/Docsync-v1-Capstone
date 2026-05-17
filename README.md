@@ -21,6 +21,7 @@ UTS engineering capstone MVP. Build progresses one module at a time per the
 | Action Register (Stage 1, Gemma feature brief) | ✅ shipped |
 | Document AI extraction backbone (Stage 2) | ✅ shipped |
 | Stage 3 Gemma workflows | ✅ shipped |
+| Document Library + Equipment Document Search | ✅ shipped |
 
 See [CLAUDE.md](CLAUDE.md) for the live module-status table and decision log.
 
@@ -76,7 +77,9 @@ python -m streamlit run app.py
 Open **Local AI Assistant** in the sidebar for the project-health cockpit, or
 use the embedded `AI: ...` panels on Home, Register, Compare, Tags,
 Procurement, Equipment, RFIs, Defects, Commissioning, Tender Quote Review, and
-Audit. Use **Project Knowledge Chat** for freeform
+Audit. Use **Equipment Document Search** to find where each equipment tag
+appears across registered documents and flag non-corroborating values. Use
+**Project Knowledge Chat** for freeform
 questions over retrieved project evidence. The app calls Ollama at
 `http://localhost:11434`; no project data is sent to cloud AI services. AI
 outputs are advisory drafts only; users still save records through the normal
@@ -165,26 +168,42 @@ model to answer with `[K#]` citations. Indexed evidence includes:
 ## How to demo this module — Document Register
 
 1. With a project selected, click **Document Register** in the sidebar.
-2. Expand **⬆ Register documents**, pick one or more files (e.g. drag in
+2. Use **Document library** to review preset series or create custom series,
+   sub-series, and placeholders.
+3. Expand **Register documents**, pick one or more files (e.g. drag in
    `L3-HVAC-Plan-RevB.pdf`). Click **Upload**.
-3. The table populates: `Fam=L3-HVAC-Plan`, `Rev=RevB`, `Level=L3`, `Disc=HVAC`,
+4. The table populates: `Fam=L3-HVAC-Plan`, `Rev=RevB`, `Level=L3`, `Disc=HVAC`,
    `Status=Draft` — all parsed from the filename (FR-2.3).
-4. Upload `L3-HVAC-Plan-RevC.pdf`. Both versions now share family `L3-HVAC-Plan`.
-5. Pick the RevC row in the detail selector → scroll to **Supersede** → choose
-   RevA/B → two-step confirm. The older row flips to **Superseded** (FR-3.3).
-6. Try superseding across families (e.g. `L3-HVAC-Plan` vs `L2-ELEC-Schedule`).
+5. Upload `L3-HVAC-Plan-RevC.pdf`. It lands in the same placeholder as the
+   current document; the older row flips to **Superseded** and a generated copy
+   is mirrored under the project library `superseded` side.
+6. Select a document and inspect **Equipment in file**. Text-extractable uploads
+   automatically index visible HVAC equipment tags and same-line flow values:
+   air drawings/schematics use `airflow`, while CHW/water schematics use
+   `water_flow`. Excel schedules are flattened row-by-row for the same indexer.
+   Untagged numbers and broad BMS/control notes are ignored.
+7. Use **File viewer** in the inspector for read-only previews: PDFs and images
+   render inline, Excel/CSV files render as tables, and text/DOCX-compatible
+   files render as read-only text.
+8. Open **Equipment Document Search**, search a tag such as `AHU-01`, and review
+   each document where it appears plus any corroboration flags.
+9. Try superseding across families (e.g. `L3-HVAC-Plan` vs `L2-ELEC-Schedule`).
    Toast shows `EC-FAMILY_MISMATCH` (FR-3.5).
-7. Edit a row's title/status via the detail panel. `manual_override` flips to
+10. Edit a row's title/status via the detail panel. `manual_override` flips to
    `Yes` (FR-2.4).
-8. Filter by Status, Discipline, or AI priority; type in the search box to match
+11. Use **Trash document** in the inspector or **Trash series** in the library
+    manager to soft-trash bad uploads/library branches. Rows become `Void`,
+    live placeholders clear, and equipment search facts are removed; managed
+    files remain for audit.
+12. Filter by Status, Discipline, Series, Placeholder, or AI priority; type in the search box to match
    title or filename substrings (FR-2.5).
-9. Select a document and click **Analyse**. The Stage 2 local-AI panel can draft
+13. Select a document and click **Analyse**. The Stage 2 local-AI panel can draft
    gap/risk JSON, priority JSON, and HVAC scope JSON from the registered file
    text. Use the handoff buttons to pre-fill RFIs or Action Register rows; AI
    still does not save anything itself.
-10. Home → KPI tiles update: Documents and Superseded counts reflect real data.
-11. Every action writes a `document_upload` or `document_patch` row in
-    `audit_events` with a correlation_id (FR-9.1).
+14. Home → KPI tiles update: Documents and Superseded counts reflect real data.
+15. Every upload, library update, equipment index refresh, or manual patch writes
+    an audit row with a correlation_id (FR-9.1).
 
 ## Testing
 
@@ -194,7 +213,7 @@ pytest -q --cov=src          # with coverage
 python -m ruff check src tests app.py
 ```
 
-Test suite: 322 passed. Coverage target ≥80 % per service module
+Test suite: 378 passed. Coverage target ≥80 % per service module
 (new P1 services, optional local AI workflow wrapper, Home `AI assists`
 KPI tile + last-30-days delta, and Home/Local AI Assistant/Audit/Compare/
 Tag/Procurement/Register/Equipment/Tender/RFI/Defects/Commissioning AI `streamlit.testing` smoke tests

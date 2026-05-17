@@ -57,19 +57,17 @@ changes.
 | 12 | Document AI extraction backbone (Stage 2) | ✅ done | 19 green (16 ai_workflow + 2 register svc + 1 UI) | parser + smoke tested |
 | 13 | Stage 3 Gemma workflows | ✅ done | 11 green (9 ai_workflow + 2 UI; Compare smoke extended) | parser + smoke tested |
 | 14 | `canonical_equipment_service` + Equipment Truth Hub | ✅ done | 18 green | 100 % service |
+| 15 | `citc_service` + CITC/ITP sheet generation + `comm_session_service` + ITP template library | ✅ done | 9 green | service + smoke tested |
+| 16 | Alternative AI backends — `gemini_ai_service` (Google Gemini API) + `anthropic_ai_service` (Anthropic API) | ✅ done | covered in AI svc tests | backends + config |
+| 17 | `timeline_service` + Project Timeline page (multi-team Gantt, checklists, bottleneck tracking) | ✅ done | UI smoke | service + smoke tested |
 
-Overall suite: 407 passed (UI mostly manual; Home, Local AI Assistant
-cockpit, Audit, Compare, Tag, Procurement, RFI, Defects, and Commissioning
-AI panel `streamlit.testing` smoke tests cover unavailable-Ollama paths;
-Project Knowledge Chat has service + UI smoke coverage; Register now has
-Stage 2 document-analysis smoke coverage plus detail-key regression coverage;
-Tender and Equipment Stage 3 panels have unavailable-Ollama smoke coverage;
-Home has `AI assists` KPI count + delta smoke tests). All core + P1 HVAC modules
-plus Stages 1-3 of the AI feature brief are shipped; Equipment Truth Hub
-(canonical values + conflict tracking) is shipped. App import smoke
-passes; AT-1..AT-10 plus FR-13/FR-14 service coverage are in place. The
-opt-in demo seed now covers the full walkthrough dataset including a
-3-row Action Register seed.
+Overall suite: **467 passed.** UX Phases 1-5 fully implemented (service layer by
+Claude parallel Haiku agents + UI wiring by Codex). Performance fixes P1-A
+(Ollama 30 s cache), P1-B (direct SQL COUNT for attention items), P1-C (60 s
+project-list cache on Home), and P2-C (4 compound indexes on schema.py) are
+applied. Remaining performance opportunities: P2-A/B/D/E, P3-A/B, P4-A (see
+PERFORMANCE_REVIEW.md). 7 UI tests are pre-existing flaky due to SQLite
+cross-test contamination in long runs; all pass individually.
 
 ## Decision log
 
@@ -502,6 +500,60 @@ this pass:
   form. Tag Reconciliation value comparison gains a Canonical column + resolved pill
   + set-canonical expander. Revision Compare equipment review gains a "Save as
   canonical" form for Changed/needs-review rows. 18 service tests; 407 total green.
+
+- **CITC/ITP generation added (Module 15).** `citc_service.py` generates
+  functional commissioning (CITC) and installation testing (ITP) sheets as
+  structured DOCX. `comm_session_service.py` provides an ITP template library
+  (built-in + user-created templates) with fill sessions, per-item results
+  recording, and supporting document upload. New schema tables:
+  `comm_templates`, `comm_template_items`, `comm_sessions`,
+  `comm_session_results`, `comm_session_uploads`. New EventTypes:
+  `COMM_TEMPLATE_CREATE`, `COMM_SESSION_CREATE`, `COMM_SESSION_COMPLETE`,
+  `COMM_SESSION_UPLOAD`, `CITC_SHEETS_GENERATE`, `ITP_GENERATE`.
+  9 service tests.
+
+- **Alternative AI backends added (Module 16).** `gemini_ai_service.py` adds
+  the Google Gemini API (free tier, `gemini-1.5-flash` default) and
+  `anthropic_ai_service.py` adds the Anthropic Claude API as alternatives to
+  local Ollama. All three backends are selectable via env vars. Config defaults
+  to Ollama; if `GEMINI_API_KEY` or `ANTHROPIC_API_KEY` is set the corresponding
+  backend is available alongside or instead of Ollama.
+
+- **Project Timeline page added (Module 17).** `timeline_service.py` provides
+  multi-team Gantt scheduling with task/milestone/delivery/bottleneck types,
+  checklists per task, and blocking note tracking. `ui/timeline.py` renders
+  the interactive timeline. New schema tables: `timelines`, `timeline_tasks`,
+  `task_checklist_items`. New EventTypes: `TIMELINE_CREATE`, `TIMELINE_DELETE`,
+  `TIMELINE_TASK_CREATE`, `TIMELINE_TASK_PATCH`, `TIMELINE_TASK_DELETE`,
+  `TIMELINE_CHECKLIST_UPDATE`. All pages now wired in `app.py`. Total: 421 tests.
+
+- **UX Phases 1-5 recovered and reimplemented.** Claude restored the service
+  and component layer for smart pickers, Review Queue, staged Register upload
+  preview, status DOCX export, and the page-aware sidebar AI chat. Codex then
+  completed the Wave 3/4 UI wiring from `CODEX_UX_WAVES_3_4_HANDOVER.md`:
+  Review Queue app/sidebar/Home wiring, `navigate_with_prefill`, chat bubble
+  sidebar wiring, Register upload preview UI, sticky filters, picker wiring,
+  cross-page deep links, and Equipment 360 drawer triggers. Defect
+  reported-by/closed-by and Action area widgets remain intentionally absent
+  because the current restored domain/service models do not expose those fields.
+
+- **Performance P1-A/B/C + P2-C applied.** `_ai.py` caches Ollama reachability
+  in `st.session_state` for 30 s (P1-A). `review_queue_service.count_attention_items()`
+  switched to direct SQL COUNT + 30 s in-process dict cache (P1-B). `home.py`
+  `_get_projects_cached()` caches `list_projects()` for 60 s (P1-C). `schema.py`
+  adds 4 compound indexes: `ix_documents_project_discipline`,
+  `ix_documents_project_status`, `ix_equipment_document_facts_tag_document`,
+  `ix_audit_events_project_type` (P2-C). Remaining: P2-A/B/D/E, P3-A/B, P4-A —
+  see `PERFORMANCE_REVIEW.md` for full detail. Suite: 467 passed.
+
+- **Codex UX Waves 1-5 per-page polish implemented.** UI-only handoff work from
+  `CODEX_UX_WAVES_5_DELEGATION.md` added persisted filters, Home KPI shortcuts,
+  continue strip and daily notes, RFI/Defect/Action triage shortcuts, Review
+  Queue dismiss/snooze/bulk acknowledge, Register equipment badges and
+  compare-to-previous handoff, Tag/Procurement resume shortcuts, Compare to
+  Equipment Document Search jumps, Equipment conflict/search shortcuts,
+  Equipment Document Search attribute/sort/canonical presets, and Project
+  Knowledge weekly carry-over context. No schema/service contract changes.
 
 Items deliberately deferred (with rationale) are listed in
 `AUDIT_AND_REMEDIATION.md §3` — most importantly the audit-first FS

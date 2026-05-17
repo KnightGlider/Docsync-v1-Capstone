@@ -43,7 +43,8 @@ def test_project_knowledge_chat_renders_when_ollama_unavailable(
     app.run()
 
     assert not app.exception
-    assert any("Project Knowledge Chat" in node.value for node in app.header)
+    # Page header now rendered via st.markdown (ds-page-head).
+    assert any("Project Knowledge Chat" in node.value for node in app.markdown)
     assert any("Local AI is disabled" in node.value for node in app.warning)
     assert any(
         "Ask a project question" == node.label for node in app.text_area

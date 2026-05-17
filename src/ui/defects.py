@@ -19,7 +19,9 @@ from src.infrastructure.file_store import ensure_dir, project_dir
 from src.infrastructure.fmt import fmt_date_au
 from src.services import ai_workflow_service, defect_service
 from src.ui import _ai
-from src.ui._components import confirm_dialog, status_badge
+from src.ui._components import confirm_dialog, navigate_with_prefill, status_badge
+from src.ui._components import get_page_filters, set_page_filters
+from src.ui._pickers import equipment_tag_picker
 
 _STATUS_KIND = {
     DefectStatus.OPEN.value: "warning",
@@ -46,21 +48,29 @@ def _require_project() -> str | None:
 def _render_page_header() -> None:
     st.markdown(
         """
-        <div class="ds-page-head">
-          <div>
-            <div class="ds-page-kicker">Defects</div>
-            <h1>Punch-list control board</h1>
-            <div class="ds-page-copy">
-              Capture site defects, track severity and close targets, attach
-              evidence, and draft resolution notes without bypassing review.
+        <section class="ds-page-head">
+          <div class="ds-page-head-body">
+            <div class="ds-page-icon">
+                <svg viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg">
+                    <path d="M10.3 3.5l-8 13.9A2 2 0 0 0 4 20h16a2 2 0 0 0 1.7-3.1L13.7 3a2 2 0 0 0-3.4.5Z"/>
+                    <path d="M12 9v5M12 17v.5" stroke-width="2" stroke-linecap="round"/>
+                </svg>
+            </div>
+            <div style="flex: 1; min-width: 0;">
+              <div class="ds-page-kicker">Defects</div>
+              <h1>Punch-list control board</h1>
+              <div class="ds-page-copy">
+                Capture site defects, track severity and close targets, attach
+                evidence, and draft resolution notes without bypassing review.
+              </div>
             </div>
           </div>
-          <div class="ds-page-meta">
+          <aside class="ds-page-meta">
             <strong>Evidence first</strong><br/>
             Photos stay managed in the project folder; close actions remain
             explicit and auditable.
-          </div>
-        </div>
+          </aside>
+        </section>
         """,
         unsafe_allow_html=True,
     )
@@ -128,7 +138,8 @@ def _stash_upload(project_id: str, uploaded) -> str | None:
 
 
 def _create_form(project_id: str) -> None:
-    with st.expander("Create defect", expanded=False):
+    prefill = st.session_state.get("defect_create_prefill") or {}
+    with st.expander("Create defect", expanded=bool(prefill)):
         _render_panel_title(
             "New defect workspace",
             "Record the defect, optional photo evidence, and target close date.",
@@ -136,10 +147,18 @@ def _create_form(project_id: str) -> None:
         with st.form("defect_create_form", clear_on_submit=False):
             col_a, col_b = st.columns(2)
             location = col_a.text_input("Location (optional)")
-            equipment_tag = col_b.text_input(
-                "Equipment tag (optional)", placeholder="FCU-L03-12"
+            with col_b:
+                equipment_tag = equipment_tag_picker(
+                    project_id,
+                    key="def_equip_tag_picker",
+                    label="Equipment tag (optional)",
+                    value=prefill.get("equipment_tag", ""),
+                )
+            description = st.text_area(
+                "Description *",
+                value=prefill.get("title", ""),
+                height=120,
             )
-            description = st.text_area("Description *", height=120)
 
             col_c, col_d, col_e = st.columns(3)
             severity = col_c.selectbox(
@@ -186,14 +205,20 @@ def _create_form(project_id: str) -> None:
             st.error(exc.message)
             return
         st.success(f"Created defect `{defect_id}`.")
+        st.session_state.pop("defect_create_prefill", None)
         st.rerun()
 
 
 def _rows_to_df(rows: list[dict]) -> pd.DataFrame:
     if not rows:
         return pd.DataFrame()
+    today = date.today()
     out = []
     for row in rows:
+        raw_raised = row.get("raised_date")
+        raised_obj = date.fromisoformat(raw_raised) if raw_raised else None
+        is_closed = row["status"] == DefectStatus.CLOSED.value
+        days_open = (today - raised_obj).days if raised_obj and not is_closed else None
         out.append(
             {
                 "Location": row.get("location") or "",
@@ -202,6 +227,7 @@ def _rows_to_df(rows: list[dict]) -> pd.DataFrame:
                 "Severity": row["severity"],
                 "Raised": _fmt_raw_date(row.get("raised_date")),
                 "Target": _fmt_raw_date(row.get("target_close_date")),
+                "Days open": days_open if days_open is not None else "—",
                 "Status": row["status"],
                 "_id": row["defect_id"],
             }
@@ -348,6 +374,51 @@ def _render_detail(project_id: str, rows: list[dict], key: str) -> None:
                 st.caption(f"Location: {row['location']}")
             if row.get("resolution_notes"):
                 st.caption(f"Resolution: {row['resolution_notes']}")
+        if row.get("equipment_tag"):
+            if st.button(
+                "+ Linked RFI",
+                key=f"def_rfi_{row['defect_id']}",
+                use_container_width=True,
+            ):
+                navigate_with_prefill(
+                    "RFIs",
+                    "rfi_create_prefill",
+                    {
+                        "title": f"RFI linked to defect {row['defect_id']}",
+                        "query_text": (
+                            f"Defect: {row.get('description', '')}. "
+                            f"Equipment: {row.get('equipment_tag') or '—'}."
+                        ),
+                        "related_equipment_tag": row.get("equipment_tag"),
+                    },
+                )
+        if row["status"] != DefectStatus.CLOSED.value:
+            with st.popover("Close with note"):
+                note = st.text_area(
+                    "Resolution note",
+                    key=f"defect_inline_note_{row['defect_id']}",
+                )
+                if st.button(
+                    "Confirm close",
+                    key=f"defect_inline_close_{row['defect_id']}",
+                    type="primary",
+                ):
+                    try:
+                        defect_service.patch(
+                            project_id,
+                            row["defect_id"],
+                            DefectPatch(
+                                status=DefectStatus.CLOSED.value,
+                                closed_date=date.today(),
+                                resolution_notes=note or None,
+                            ),
+                            actor=config.settings.default_actor,
+                        )
+                    except AppError as exc:
+                        st.error(exc.message)
+                        return
+                    st.success("Defect closed.")
+                    st.rerun()
         _render_status_update(project_id, row)
         if row["status"] != DefectStatus.CLOSED.value:
             _ai.render_ai_draft(
@@ -368,6 +439,92 @@ def _render_detail(project_id: str, rows: list[dict], key: str) -> None:
                 ),
             )
         _render_close_panel(project_id, row)
+
+
+def _filter_rows(rows: list[dict]) -> list[dict]:
+    # Defensive dedup keyed by defect_id — pins down any duplicate-row
+    # reports (test report N-05) regardless of upstream cause. Cheap;
+    # `rows` is at most a few hundred items per project.
+    seen: set[str] = set()
+    deduped: list[dict] = []
+    for r in rows:
+        did = r.get("defect_id")
+        if did and did not in seen:
+            seen.add(did)
+            deduped.append(r)
+    rows = deduped
+
+    prefill = st.session_state.pop("defects_prefill", {}) or {}
+    saved = get_page_filters("defects")
+    if prefill.get("status_filter"):
+        saved = {**saved, "filter": "All" if prefill["status_filter"] == "All" else "Critical Open"}
+        if prefill["status_filter"] == "Open":
+            saved = {**saved, "filter": "All"}
+        set_page_filters("defects", saved)
+
+    options = ["All", "Critical Open", "Past Due", "By Trade"]
+    default = saved.get("filter", "All")
+    if default not in options:
+        default = "All"
+    filter_val = st.radio(
+        "Filter",
+        options,
+        index=options.index(default),
+        horizontal=True,
+        key="defects_status_chip",
+    )
+    trade = None
+    if filter_val == "By Trade":
+        trades = sorted({row.get("trade") for row in rows if row.get("trade")})
+        trade = st.selectbox("Trade", trades or ["(none)"], key="defects_trade_filter")
+    set_page_filters("defects", {"filter": filter_val, "trade": trade})
+
+    today = date.today()
+    if filter_val == "Critical Open":
+        return [
+            row
+            for row in rows
+            if row["severity"] == DefectSeverity.CRITICAL.value
+            and row["status"] == DefectStatus.OPEN.value
+        ]
+    if filter_val == "Past Due":
+        return [
+            row
+            for row in rows
+            if row["status"] == DefectStatus.OPEN.value
+            and (target := _date_from_iso(row.get("target_close_date")))
+            and target < today
+        ]
+    if filter_val == "By Trade" and trade and trade != "(none)":
+        return [row for row in rows if row.get("trade") == trade]
+    return rows
+
+
+def _render_grouped_tabs(project_id: str, rows: list[dict]) -> None:
+    group_by = st.selectbox(
+        "Group by",
+        ["None", "Trade", "Area", "Equipment Tag"],
+        key="defects_group_by",
+    )
+    field_map = {
+        "Trade": "trade",
+        "Area": "location",
+        "Equipment Tag": "equipment_tag",
+    }
+    if group_by == "None":
+        _render_tab(project_id, rows, "filtered")
+        return
+    field = field_map[group_by]
+    sorted_rows = sorted(rows, key=lambda row: row.get(field) or "Unassigned")
+    group_names = []
+    for row in sorted_rows:
+        name = row.get(field) or "Unassigned"
+        if name not in group_names:
+            group_names.append(name)
+    for name in group_names:
+        group_rows = [row for row in sorted_rows if (row.get(field) or "Unassigned") == name]
+        with st.expander(f"{name} ({len(group_rows)})", expanded=True):
+            _render_tab(project_id, group_rows, f"{field}_{name}")
 
 
 def _render_tab(project_id: str, rows: list[dict], key: str) -> None:
@@ -392,7 +549,6 @@ def _render_tab(project_id: str, rows: list[dict], key: str) -> None:
 
 
 def render() -> None:
-    st.header("Defects")
     _render_page_header()
     project_id = _require_project()
     if not project_id:
@@ -423,8 +579,5 @@ def render() -> None:
         key="defect_download_csv",
     )
 
-    tab_open, tab_closed = st.tabs(["Open", "Closed"])
-    with tab_open:
-        _render_tab(project_id, open_rows, "open")
-    with tab_closed:
-        _render_tab(project_id, closed_rows, "closed")
+    visible_rows = _filter_rows(all_rows)
+    _render_grouped_tabs(project_id, visible_rows)

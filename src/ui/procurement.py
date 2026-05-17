@@ -95,21 +95,32 @@ def _require_project() -> str | None:
 def _render_page_header() -> None:
     st.markdown(
         """
-        <div class="ds-page-head">
-          <div>
-            <div class="ds-page-kicker">Procurement Planner</div>
-            <h1>Cashflow-aware procurement board</h1>
-            <div class="ds-page-copy">
-              Model lead times, supplier deposits, delivery claims, and cash events
-              in one review surface before committing to a procurement sequence.
+        <section class="ds-page-head">
+          <div class="ds-page-head-body">
+            <div class="ds-page-icon">
+                <svg viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg">
+                    <rect x="3" y="5" width="18" height="16" rx="2"/>
+                    <path d="M3 9h18"/>
+                    <path d="M8 5V3M16 5V3"/>
+                    <circle cx="12" cy="15" r="2.5"/>
+                    <path d="M12 12.5V11M12 19v-1.5M9.5 15H8M16 15h-1.5" stroke-width="1.3"/>
+                </svg>
+            </div>
+            <div style="flex: 1; min-width: 0;">
+              <div class="ds-page-kicker">Procurement Planner</div>
+              <h1>Cashflow-aware procurement board</h1>
+              <div class="ds-page-copy">
+                Model lead times, supplier deposits, delivery claims, and cash events
+                in one review surface before committing to a procurement sequence.
+              </div>
             </div>
           </div>
-          <div class="ds-page-meta">
+          <aside class="ds-page-meta">
             <strong>Draft-only AI rail</strong><br/>
             Planner results are computed locally; mitigations are generated only
             after human review.
-          </div>
-        </div>
+          </aside>
+        </section>
         """,
         unsafe_allow_html=True,
     )
@@ -183,14 +194,22 @@ def _items_editor() -> list[ProcurementItem]:
     for _, row in edited.iterrows():
         if not row.get("item_name") or pd.isna(row.get("item_name")):
             continue
+        need_date_raw = row.get("need_date")
+        if need_date_raw is None or (
+            not isinstance(need_date_raw, date) and pd.isna(need_date_raw)
+        ):
+            st.warning(
+                f"Row '{row.get('item_name')}': need_date is required — row skipped."
+            )
+            continue
         try:
             out.append(
                 ProcurementItem(
                     item_name=str(row["item_name"]).strip(),
                     lead_days=int(row.get("lead_days") or 0),
-                    need_date=row["need_date"]
-                    if isinstance(row.get("need_date"), date)
-                    else pd.to_datetime(row["need_date"]).date(),
+                    need_date=need_date_raw
+                    if isinstance(need_date_raw, date)
+                    else pd.to_datetime(need_date_raw).date(),
                     deposit_pct=float(row.get("deposit_pct") or 0),
                     delivery_pct=float(row.get("delivery_pct") or 0),
                     buffer_days=int(row.get("buffer_days") or 0),
@@ -293,7 +312,28 @@ def _render_items_table(result_items) -> None:
                 "Notes": r.risk_reason or "",
             }
         )
-    st.dataframe(pd.DataFrame(rows), use_container_width=True, hide_index=True)
+    st.dataframe(
+        pd.DataFrame(rows),
+        use_container_width=True,
+        hide_index=True,
+        column_config={
+            "Notes": st.column_config.TextColumn(
+                "Notes",
+                help="Risk explanation and mitigation context. Hover or expand below for full text.",
+                width="large",
+            ),
+        },
+    )
+    # Streamlit truncates long cells in the table view; surface full risk notes
+    # for at-risk items so the mitigation context is never lost (test report N-02).
+    at_risk = [r for r in result_items if r.risk_flag and r.risk_reason]
+    if at_risk:
+        with st.expander(f"Full risk notes ({len(at_risk)} at-risk item(s))"):
+            for r in at_risk:
+                st.markdown(f"**{r.item_name}**")
+                st.write(r.risk_reason)
+                if getattr(r, "mitigation_prompt", None):
+                    st.caption(f"Mitigation: {r.mitigation_prompt}")
 
 
 def _render_chart(series: list[dict]) -> None:
@@ -390,67 +430,79 @@ def render() -> None:
     if not project_id:
         return
     _try_load_last_plan(project_id)
+    show_results = st.session_state.get("proc_show_results", False)
+    last_result = st.session_state.get(f"proc_last_result_{project_id}")
 
     _render_stepper(1)
 
-    with st.container(border=True):
-        st.markdown(
-            """
-            <div class="ds-proc-workbench-head">
-              <div>
-                <h3>Planner inputs</h3>
-                <span>Tabs keep the working surface dense without burying controls.</span>
-              </div>
-            </div>
-            """,
-            unsafe_allow_html=True,
-        )
-        tab_items, tab_events, tab_window = st.tabs(
-            ["Procurement items", "Cashflow events", "Analysis window"]
-        )
-        with tab_items:
-            items = _items_editor()
-        with tab_events:
-            events = _events_editor()
-        with tab_window:
-            window_start, window_end = _window_picker()
-
-    if not items and not events:
+    if last_result and not show_results:
         st.info(
-            "Add at least one procurement item or cashflow event to run a plan.",
-            icon="📦",
+            "A procurement plan was run this session. You can restore it without "
+            "re-entering items."
         )
-        return
+        if st.button("↩ Restore last plan", key="proc_restore_btn"):
+            st.session_state["proc_show_results"] = True
+            st.rerun()
 
-    run_col, context_col = st.columns([1, 3])
-    run_clicked = run_col.button(
-        "Run plan",
-        type="primary",
-        key="proc_run",
-        use_container_width=True,
-    )
-    context_col.caption(_FOOTER)
-
-    if run_clicked:
-        try:
-            result = procurement_service.plan(
-                project_id,
-                ProcurementPlanRequest(
-                    items=items,
-                    cashflow_events=events,
-                    window_start=window_start,
-                    window_end=window_end,
-                ),
-                actor=config.settings.default_actor,
+    if not show_results:
+        with st.container(border=True):
+            st.markdown(
+                """
+                <div class="ds-proc-workbench-head">
+                  <div>
+                    <h3>Planner inputs</h3>
+                    <span>Tabs keep the working surface dense without burying controls.</span>
+                  </div>
+                </div>
+                """,
+                unsafe_allow_html=True,
             )
-        except AppError as exc:
-            st.error(exc.message)
-            return
-        except Exception as exc:  # noqa: BLE001
-            st.error(f"Unexpected error: {exc}")
+            tab_items, tab_events, tab_window = st.tabs(
+                ["Procurement items", "Cashflow events", "Analysis window"]
+            )
+            with tab_items:
+                items = _items_editor()
+            with tab_events:
+                events = _events_editor()
+            with tab_window:
+                window_start, window_end = _window_picker()
+
+        if not items and not events:
+            st.info(
+                "Add at least one procurement item or cashflow event to run a plan.",
+                icon="📦",
+            )
             return
 
-        st.session_state[f"proc_last_result_{project_id}"] = result
+        run_col, context_col = st.columns([1, 3])
+        run_clicked = run_col.button(
+            "Run plan",
+            type="primary",
+            key="proc_run",
+            use_container_width=True,
+        )
+        context_col.caption(_FOOTER)
+
+        if run_clicked:
+            try:
+                result = procurement_service.plan(
+                    project_id,
+                    ProcurementPlanRequest(
+                        items=items,
+                        cashflow_events=events,
+                        window_start=window_start,
+                        window_end=window_end,
+                    ),
+                    actor=config.settings.default_actor,
+                )
+            except AppError as exc:
+                st.error(exc.message)
+                return
+            except Exception as exc:  # noqa: BLE001
+                st.error(f"Unexpected error: {exc}")
+                return
+
+            st.session_state[f"proc_last_result_{project_id}"] = result
 
     result = st.session_state.get(f"proc_last_result_{project_id}")
     if result is None:

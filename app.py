@@ -20,15 +20,18 @@ from src.ui import (
     compare,
     defects,
     equipment,
+    equipment_documents,
     home,
     procurement,
     project_knowledge,
     register,
+    review_queue,
     rfis,
     tags,
     tender,
+    timeline,
 )
-from src.ui._components import render_sidebar, render_theme
+from src.ui._components import render_premium_overlay, render_sidebar, render_theme
 
 log = get_logger(__name__)
 
@@ -40,10 +43,13 @@ PAGES = {
     "Commissioning Pack": commissioning.render,
     "Procurement Planner": procurement.render,
     "Equipment Schedule": equipment.render,
+    "Equipment Document Search": equipment_documents.render,
     "Tender Quote Review": tender.render,
     "RFIs": rfis.render,
     "Defects": defects.render,
     "Action Register": actions.render,
+    "Review Queue": review_queue.render,
+    "Project Timeline": timeline.render,
     "Local AI Assistant": ai_assistant.render,
     "Project Knowledge Chat": project_knowledge.render,
     "Audit Log": audit.render,
@@ -61,9 +67,34 @@ def main() -> None:
     apply_migrations()
 
     render_theme()
-    choice = render_sidebar(list(PAGES.keys()))
+    render_premium_overlay()
+
+    from src.services import review_queue_service
+
+    project_id = st.session_state.get("sel_project_id")
+    attention_count = (
+        review_queue_service.count_attention_items(project_id) if project_id else 0
+    )
+    badge_label = (
+        f"🔴 Review Queue ({attention_count})"
+        if attention_count > 0
+        else "Review Queue"
+    )
+    nav_labels = [badge_label if page == "Review Queue" else page for page in PAGES]
+    label_to_page = {
+        (badge_label if page == "Review Queue" else page): page for page in PAGES
+    }
+    current_nav = st.session_state.get("nav")
+    if current_nav == "Review Queue" or (
+        isinstance(current_nav, str) and current_nav.startswith("🔴 Review Queue")
+    ):
+        st.session_state["nav"] = badge_label
+
+    choice = render_sidebar(nav_labels)
     if choice is None:
         choice = next(iter(PAGES))
+    else:
+        choice = label_to_page.get(choice, choice)
     PAGES[choice]()
 
 

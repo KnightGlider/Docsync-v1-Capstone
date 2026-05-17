@@ -11,8 +11,10 @@ from html import escape
 
 import streamlit as st
 
+from src import config
 from src.services import ai_workflow_service
 from src.ui import _ai
+from src.ui._components import navigate_with_prefill, status_badge
 
 
 def _require_project() -> str | None:
@@ -32,13 +34,29 @@ def _render_page_header() -> None:
     st.markdown(
         """
         <div class="ds-page-head">
-          <div>
-            <div class="ds-page-kicker">Local AI Assistant</div>
-            <h1>Draft-only project intelligence cockpit</h1>
-            <div class="ds-page-copy">
-              Review live project context, check local Ollama readiness, and
-              generate a one-screen project-health draft without sending data
-              to a cloud service.
+          <div class="ds-page-head-body">
+            <div class="ds-page-icon">
+                <svg viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg">
+                    <circle cx="12" cy="12" r="3"/>
+                    <circle cx="12" cy="4" r="1.4"/>
+                    <circle cx="12" cy="20" r="1.4"/>
+                    <circle cx="4" cy="12" r="1.4"/>
+                    <circle cx="20" cy="12" r="1.4"/>
+                    <circle cx="6.3" cy="6.3" r="1.4"/>
+                    <circle cx="17.7" cy="17.7" r="1.4"/>
+                    <circle cx="17.7" cy="6.3" r="1.4"/>
+                    <circle cx="6.3" cy="17.7" r="1.4"/>
+                    <path d="M12 9V5.4M12 15v3.6M9 12H5.4M15 12h3.6M9.8 9.8L7.4 7.4M14.2 14.2l2.4 2.4M14.2 9.8l2.4-2.4M9.8 14.2l-2.4 2.4" opacity="0.4"/>
+                </svg>
+            </div>
+            <div>
+              <div class="ds-page-kicker">Local AI Assistant</div>
+              <h1>Draft-only project intelligence cockpit</h1>
+              <div class="ds-page-copy">
+                Review live project context, check local Ollama readiness, and
+                generate a one-screen project-health draft without sending data
+                to a cloud service.
+              </div>
             </div>
           </div>
           <div class="ds-page-meta">
@@ -117,13 +135,59 @@ def _section(title: str, data: dict) -> None:
         st.code(json.dumps(data, indent=2, default=str), language="json")
 
 
+def _render_backend_badge() -> None:
+    backend = config.settings.ai_backend
+    if backend == "anthropic":
+        label, kind = "Anthropic Claude", "success"
+    elif backend == "gemini":
+        label, kind = "Google Gemini", "info"
+    else:
+        label, kind = "Local Ollama", "muted"
+    st.markdown("**Active AI backend:**&nbsp;", unsafe_allow_html=True)
+    status_badge(label, kind)
+
+
+_QUICK_PROMPTS = [
+    ("📋 Project health", "Summarise the overall health of this project, noting any overdue items or risks."),
+    ("⚠ Open issues", "List all open RFIs, defects, and actions with their priorities and due dates."),
+    ("📅 What's overdue?", "What items are overdue or past their due date across RFIs, defects, and actions?"),
+]
+
+
+def _push_history(prompt: str) -> None:
+    history: list[str] = st.session_state.setdefault("pkc_history", [])
+    if prompt in history:
+        history.remove(prompt)
+    history.insert(0, prompt)
+    del history[5:]
+
+
 def render() -> None:
-    st.header("Local AI Assistant")
     _render_page_header()
 
     project_id = _require_project()
     if project_id is None:
         return
+
+    _render_backend_badge()
+    st.markdown("")
+
+    # Prompt history — recent questions sent to Project Knowledge Chat
+    history: list[str] = st.session_state.get("pkc_history", [])
+    if history:
+        with st.expander(f"Recent prompts ({len(history)})"):
+            for h_prompt in history:
+                if st.button(h_prompt[:70], key=f"pkc_hist_{hash(h_prompt)}", use_container_width=True):
+                    _push_history(h_prompt)
+                    navigate_with_prefill("Project Knowledge Chat", "pkc_prefill", {"question": h_prompt})
+
+    # Quick-prompt shortcuts → open Project Knowledge Chat with question pre-filled
+    st.markdown("**Quick prompts** — open Project Knowledge Chat with a suggested question:")
+    qp_cols = st.columns(len(_QUICK_PROMPTS))
+    for i, (label, prompt) in enumerate(_QUICK_PROMPTS):
+        if qp_cols[i].button(label, key=f"ai_quick_{i}", use_container_width=True):
+            _push_history(prompt)
+            navigate_with_prefill("Project Knowledge Chat", "pkc_prefill", {"question": prompt})
 
     snapshot = _cached_snapshot(project_id)
     with st.container(border=True):
@@ -181,3 +245,5 @@ def render() -> None:
         _section("Defects", snapshot["defects"])
         _section("Commissioning", snapshot["commissioning"])
         _section("Audit", snapshot["audit"])
+        with st.expander("Copy project context JSON"):
+            st.code(json.dumps(snapshot, indent=2, default=str), language="json")

@@ -1,0 +1,2 @@
+{"asctime": "2026-05-10 14:29:42,813", "levelname": "INFO", "name": "src.services.project_service", "correlation_id": "79b92b03dfe8", "message": "project_create", "taskName": null, "project_id": "proj_FGSSAHX3U5FZNFEEYJ3P3C4NYE"}
+{"asctime": "2026-05-10 14:29:43,133", "levelname": "INFO", "name": "src.services.register_service", "correlation_id": "95b0f7490134", "message": "document_upload", "taskName": null, "project_id": "proj_FGSSAHX3U5FZNFEEYJ3P3C4NYE", "count": 1}

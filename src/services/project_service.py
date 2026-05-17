@@ -10,13 +10,14 @@ Every state-changing branch writes an audit event (Playbook rule 7).
 
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime
 from typing import Any
 
 from src.domain.enums import EventType
 from src.domain.errors import DuplicateNameError, NotFoundError
 from src.domain.ids import new_id
-from src.domain.models import ProjectCreate, ProjectRead
+from src.domain.models import AuditEventRead, ProjectCreate, ProjectRead
 from src.domain.validators import validate_base_path, validate_project_name
 from src.infrastructure.file_store import ensure_dir, project_dir
 from src.infrastructure.logging_utils import get_logger, new_correlation_id
@@ -24,6 +25,7 @@ from src.persistence.db import get_conn
 from src.persistence.repositories import (
     projects_get,
     projects_get_by_name,
+    projects_get_dashboard_summary,
     projects_insert,
     projects_list,
 )
@@ -117,3 +119,32 @@ def list_projects() -> list[ProjectRead]:
     with get_conn() as conn:
         rows = projects_list(conn)
     return [_to_read(r) for r in rows]
+
+
+def get_dashboard_summary(project_id: str, ai_assist_cutoff_iso: str) -> dict[str, Any]:
+    """Consolidated KPI counts + recent events for the Home page dashboard."""
+    with get_conn() as conn:
+        if projects_get(conn, project_id) is None:
+            raise NotFoundError(
+                f"Project {project_id!r} not found.", {"field": "project_id"}
+            )
+        data = projects_get_dashboard_summary(conn, project_id, ai_assist_cutoff_iso)
+
+        # Convert raw DB rows to AuditEventRead models
+        processed_recent = []
+        for r in data["recent_events"]:
+            payload = json.loads(r["payload_json"]) if r.get("payload_json") else {}
+            occ_dt = datetime.fromisoformat(r["occurred_at"].replace("Z", "+00:00"))
+            processed_recent.append(
+                AuditEventRead(
+                    audit_id=r["audit_id"],
+                    project_id=r["project_id"],
+                    event_type=r["event_type"],
+                    actor=r["actor"],
+                    occurred_at=occ_dt,
+                    payload=payload,
+                    correlation_id=r.get("correlation_id"),
+                )
+            )
+        data["recent_events"] = processed_recent
+        return data

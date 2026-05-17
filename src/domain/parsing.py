@@ -29,7 +29,10 @@ Confidence = Literal["high", "medium", "low", "none"]
 
 
 _LEVEL_RE = re.compile(r"^(?:L|LVL|LEVEL)[- ]?(\d{1,2}|G|GF|B\d?|M|R|RF)$", re.IGNORECASE)
-_REV_RE = re.compile(r"^REV[- ]?([A-Z0-9]{1,3})$|^R([A-Z]|\d{1,2})$", re.IGNORECASE)
+_REV_RE = re.compile(
+    r"^REV(?:ISION)?[- ]?([A-Z0-9]{1,3})$|^R([A-Z]|\d{1,2})$",
+    re.IGNORECASE,
+)
 _DISCIPLINES = {
     "HVAC", "MECH", "MECHANICAL", "ELEC", "ELECTRICAL", "HYD", "HYDRAULIC",
     "FIRE", "FP", "ARCH", "ARCHITECTURAL", "STRUCT", "STRUCTURAL",
@@ -41,11 +44,15 @@ _DATE_STEM_RE = re.compile(r"(?<![A-Za-z0-9])(\d{4})-(\d{2})-(\d{2})(?![A-Za-z0-
 _TAG_STEM_RE = re.compile(
     r"(?<![A-Za-z0-9])([A-Z]{2,5}-L?\d{1,3}-\d{1,3})(?![A-Za-z0-9])"
 )
+_BRACKET_REV_STEM_RE = re.compile(
+    r"(?:(?<=[\d\s._-])|^)[\[(]([A-Z0-9]{1,3})[\])](?=(?:[\s._-]|$))",
+    re.IGNORECASE,
+)
 
 
 def _normalise_rev(token: str) -> str:
-    """'revB' → 'RevB', 'rev-01' → 'Rev01', 'rB' → 'RevB'."""
-    m = re.match(r"^REV[- ]?([A-Z0-9]{1,3})$", token, re.IGNORECASE)
+    """'revB' → 'RevB', 'revision01' → 'Rev01', 'rB' → 'RevB'."""
+    m = re.match(r"^REV(?:ISION)?[- ]?([A-Z0-9]{1,3})$", token, re.IGNORECASE)
     if m:
         return f"Rev{m.group(1).upper()}"
     m = re.match(r"^R([A-Z]|\d{1,2})$", token, re.IGNORECASE)
@@ -91,6 +98,11 @@ def parse_filename(name: str) -> tuple[ParsedFilename, Confidence]:
         equipment_tag = stem[start:end].upper()
         stem = stem[:start] + stem[end:]
 
+    revision: str | None = None
+    if rm := _BRACKET_REV_STEM_RE.search(stem):
+        revision = f"Rev{rm.group(1).upper()}"
+        stem = stem[: rm.start()] + stem[rm.end() :]
+
     # Clean up stranded separators left by removals.
     stem = re.sub(r"[-_. ]{2,}", "-", stem).strip("-_. ")
 
@@ -100,14 +112,27 @@ def parse_filename(name: str) -> tuple[ParsedFilename, Confidence]:
 
     level: str | None = None
     discipline: str | None = None
-    revision: str | None = None
     title_tokens: list[str] = []
     non_rev_tokens: list[str] = []  # drives family_id suggestion
 
-    for tok in tokens:
+    skip_next = False
+    for idx, tok in enumerate(tokens):
+        if skip_next:
+            skip_next = False
+            continue
         if revision is None and _REV_RE.match(tok):
             revision = _normalise_rev(tok)
             continue
+        if (
+            revision is None
+            and tok.upper() in {"REV", "REVISION"}
+            and len(tokens) > idx + 1
+        ):
+            nxt = tokens[idx + 1]
+            if re.fullmatch(r"[A-Z0-9]{1,3}", nxt, re.IGNORECASE):
+                revision = f"Rev{nxt.upper()}"
+                skip_next = True
+                continue
 
         non_rev_tokens.append(tok)
 

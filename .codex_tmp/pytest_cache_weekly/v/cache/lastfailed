@@ -1,0 +1,19 @@
+{
+  "tests/services/test_weekly_checkin_service.py::test_save_weekly_note_writes_markdown_and_audit": true,
+  "tests/services/test_weekly_checkin_service.py::test_list_notes_newest_first": true,
+  "tests/services/test_weekly_checkin_service.py::test_weekly_note_unknown_project_raises": true,
+  "tests/services/test_weekly_checkin_service.py::test_weekly_notes_are_project_knowledge_sources": true,
+  "tests/services/test_ai_workflow_service.py::test_run_task_calls_local_ai_and_audits_lightweight_metadata": true,
+  "tests/services/test_ai_workflow_service.py::test_project_health_summary_uses_current_project_context": true,
+  "tests/services/test_ai_workflow_service.py::test_project_health_summary_falls_back_when_model_output_is_malformed": true,
+  "tests/services/test_ai_workflow_service.py::test_audit_timeline_fallback_keeps_rollback_section_strict": true,
+  "tests/services/test_ai_workflow_service.py::test_compare_change_summary_fallback_on_malformed_output": true,
+  "tests/services/test_ai_workflow_service.py::test_tag_reconciliation_explainer_fallback_on_malformed_output": true,
+  "tests/services/test_ai_workflow_service.py::test_rfi_draft_fallback_on_malformed_output": true,
+  "tests/services/test_ai_workflow_service.py::test_defect_resolution_draft_fallback_on_malformed_output": true,
+  "tests/services/test_ai_workflow_service.py::test_procurement_mitigation_fallback_on_malformed_output": true,
+  "tests/services/test_ai_workflow_service.py::test_commissioning_missing_items_summary_fallback_on_malformed_output": true,
+  "tests/services/test_ai_workflow_service.py::test_local_ai_unavailable_does_not_emit_ai_audit": true,
+  "tests/services/test_ai_workflow_service.py::test_unknown_task_rejected": true,
+  "tests/ui/test_project_knowledge_weekly_checkin.py::test_project_knowledge_renders_weekly_checkin_when_ai_unavailable": true
+}

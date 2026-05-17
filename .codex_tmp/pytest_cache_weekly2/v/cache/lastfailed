@@ -1,0 +1,3 @@
+{
+  "tests/services/test_weekly_checkin_service.py::test_save_weekly_note_writes_markdown_and_audit": true
+}

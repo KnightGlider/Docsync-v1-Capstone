@@ -23,6 +23,7 @@ import difflib
 import json
 import re
 from datetime import UTC, datetime
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -63,6 +64,31 @@ from src.persistence.repositories import (
 from src.services import audit_service
 
 log = get_logger(__name__)
+
+@lru_cache(maxsize=64)
+def _cached_extract(path_str: str, mtime: float) -> tuple:
+    """LRU-bounded PDF text extraction. Evicts least-recently-used after 64 entries.
+
+    Keyed by (path, mtime) so a re-uploaded file invalidates automatically.
+    The previous unbounded dict grew without eviction; 64 entries covers all
+    realistic active documents while preventing memory exhaustion on long-running servers.
+    """
+    return pdf_tools.extract_text(Path(path_str))
+
+
+def _extract_text_cached(path: Path | str) -> tuple:
+    """Extract text from a PDF, using the LRU cache when the file is readable.
+
+    Accepts both ``Path`` and ``str`` to remain compatible with callers that
+    store managed file paths as strings.
+    """
+    p = Path(path)
+    try:
+        mtime = p.stat().st_mtime
+    except OSError:
+        return pdf_tools.extract_text(p)
+    return _cached_extract(str(p), mtime)
+
 
 _TEXT_DIFF_PREVIEW_LINES = 200
 _TEXT_EXCERPT_CHARS = 12000
@@ -182,8 +208,8 @@ def _text_diff(
     Extraction failures collapse to SKIPPED with a combined reason so the compare
     output is always renderable (FR-4.4 / AT-10).
     """
-    left_text, left_status, left_reason = pdf_tools.extract_text(left_path)
-    right_text, right_status, right_reason = pdf_tools.extract_text(right_path)
+    left_text, left_status, left_reason = _extract_text_cached(left_path)
+    right_text, right_status, right_reason = _extract_text_cached(right_path)
     left_excerpt = _limit_text(left_text) if left_status == TextDiffStatus.COMPLETED else None
     right_excerpt = (
         _limit_text(right_text) if right_status == TextDiffStatus.COMPLETED else None

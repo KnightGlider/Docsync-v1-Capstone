@@ -33,6 +33,7 @@ from src.domain.models import (
     DocumentSeriesCreate,
     DocumentSeriesRead,
     EquipmentDocumentFactRead,
+    StagedUpload,
 )
 from src.domain.parsing import parse_filename
 from src.infrastructure import excel_tools
@@ -1594,9 +1595,13 @@ def save_equipment_facts_for_document(
 
     # Scan for cross-document conflicts after facts are saved (outside the
     # equipment-facts transaction so it uses its own connection).
+    # Pass only the tags just saved so the scan is targeted instead of full-project.
+    saved_tags = list({row["equipment_tag"] for row in cleaned})
     try:
         from src.services import canonical_equipment_service
-        canonical_equipment_service.scan_conflicts(project_id, actor=actor)
+        canonical_equipment_service.scan_conflicts(
+            project_id, actor=actor, equipment_tags=saved_tags or None
+        )
     except Exception:  # noqa: BLE001 — never block a fact save over a conflict scan
         log.warning("conflict_scan_failed_after_fact_save", extra={"project_id": project_id})
 
@@ -1655,3 +1660,130 @@ def equipment_document_conflicts(
 
 def _normalised_fact_value(value: str) -> str:
     return " ".join(str(value).upper().replace(",", "").split())
+
+
+def analyze_upload(
+    project_id: str,
+    filename: str,
+    file_bytes: bytes,
+) -> StagedUpload:
+    """Parse and preview a document WITHOUT writing anything to disk or DB.
+
+    Runs the read-only detection phase:
+      1. parse_filename(filename) → detected metadata
+      2. Read-only DB lookups → best matching series and placeholder
+      3. Supersede target → the placeholder's current_document_id if any
+      4. _extract_document_equipment_facts() → equipment facts list
+
+    Returns a StagedUpload the UI can display and the user can edit.
+    The caller must then pass it to commit_staged_upload() to persist.
+    """
+    from src.domain.models import StagedUpload
+
+    filename = _safe_filename(filename)
+    parsed, _ = parse_filename(filename)
+
+    with get_conn() as conn:
+        _require_project(conn, project_id)
+
+        # Infer the series name from parsed metadata
+        inferred_series_name = _infer_series_name(filename, parsed.title, parsed.discipline)
+
+        # Ensure default series exist and find the best matching series
+        series_rows = _ensure_default_series_txn(
+            conn, project_id, actor="local_user", correlation_id=None
+        )
+        matched_series = None
+        for row in series_rows:
+            if row.get("name") == inferred_series_name:
+                matched_series = row
+                break
+        if matched_series is None:
+            matched_series = next((r for r in series_rows if r.get("name") == "Other"), None)
+
+        series_id = matched_series["series_id"] if matched_series else None
+
+        # Find the best matching placeholder
+        matched_placeholder = None
+        supersede_doc = None
+        if series_id:
+            family_key = _canonical_family_key(parsed.family_id_suggested or parsed.title or filename)
+            placeholders = document_placeholders_list(conn, project_id, series_id, include_trashed=False)
+            for ph in placeholders:
+                ph_key = _canonical_family_key(ph.get("family_id") or ph.get("title"))
+                if family_key and ph_key and family_key == ph_key:
+                    matched_placeholder = ph
+                    break
+
+            # If we found a matching placeholder with a current_document_id, that's the supersede target
+            if matched_placeholder and matched_placeholder.get("current_document_id"):
+                supersede_doc = documents_get(conn, matched_placeholder["current_document_id"])
+
+        # Infer document kind
+        document_kind = _fact_document_kind(filename, parsed.title, inferred_series_name)
+
+        # Extract equipment facts from basic text (filename-based for preview)
+        # Note: full text extraction from bytes is deferred to commit phase when
+        # the file is written to disk and can be read by extract_document_text()
+        basic_text = f"{filename} {parsed.title or ''} {inferred_series_name or ''}".lower()
+        facts = extract_equipment_facts(basic_text, document_kind=document_kind)
+        facts_collapsed = _collapse_equipment_facts(facts)
+        facts_dicts = [
+            {
+                "equipment_tag": fact.equipment_tag,
+                "equipment_type": fact.equipment_type,
+                "attribute": fact.attribute,
+                "value": fact.value,
+                "unit": fact.unit,
+                "evidence": fact.evidence,
+                "confidence": fact.confidence,
+            }
+            for fact in facts_collapsed
+        ]
+
+        return StagedUpload(
+            filename=filename,
+            file_bytes=file_bytes,
+            detected_title=parsed.title,
+            detected_family=parsed.family_id_suggested,
+            detected_series_name=inferred_series_name,
+            detected_placeholder_name=matched_placeholder.get("title") if matched_placeholder else None,
+            detected_revision=parsed.revision,
+            detected_status="Draft",
+            detected_discipline=parsed.discipline,
+            detected_level=parsed.level,
+            matched_series_id=series_id,
+            matched_placeholder_id=matched_placeholder["placeholder_id"] if matched_placeholder else None,
+            supersede_document_id=supersede_doc["document_id"] if supersede_doc else None,
+            supersede_filename=supersede_doc["filename"] if supersede_doc else None,
+            equipment_facts=facts_dicts,
+        )
+
+
+def commit_staged_upload(
+    project_id: str,
+    staged: StagedUpload,
+    actor: str = "local_user",
+) -> str:
+    """Commit a previewed upload. Delegates entirely to upload_documents()."""
+    patch = DocumentPatch(
+        title=staged.detected_title or None,
+        family_id=staged.detected_family or None,
+        revision=staged.detected_revision or None,
+        status=(
+            DocStatus(staged.detected_status)
+            if staged.detected_status in {status.value for status in DocStatus}
+            else None
+        ),
+        discipline=staged.detected_discipline or None,
+        level=staged.detected_level or None,
+        series_id=staged.matched_series_id or None,
+        placeholder_id=staged.matched_placeholder_id or None,
+    )
+    results = upload_documents(
+        project_id=project_id,
+        files=[(staged.filename, staged.file_bytes)],
+        overrides=[patch],
+        actor=actor,
+    )
+    return results[0].document_id

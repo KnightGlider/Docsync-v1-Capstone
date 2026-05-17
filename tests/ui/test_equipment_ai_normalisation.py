@@ -44,7 +44,8 @@ def test_equipment_normalisation_panel_renders_when_ollama_unavailable(
     app.run()
 
     assert not app.exception
-    assert any("Equipment Schedule" in node.value for node in app.header)
+    # Page header now rendered via st.markdown (ds-page-head).
+    assert any("Equipment Schedule" in node.value for node in app.markdown)
     assert any(
         "Compares a supplier schedule" in node.value for node in app.caption
     )

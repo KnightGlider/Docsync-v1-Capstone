@@ -20,11 +20,18 @@ import streamlit as st
 
 from src import config
 from src.domain.enums import ActionPriority, ActionStatus
+from src.infrastructure.fmt import is_overdue
 from src.domain.errors import AppError
 from src.domain.models import ActionCreate, ActionPatch
 from src.infrastructure.fmt import fmt_date_au
 from src.services import action_service
-from src.ui._components import status_badge
+from src.ui._components import (
+    get_page_filters,
+    navigate_with_prefill,
+    set_page_filters,
+    status_badge,
+)
+from src.ui._pickers import person_picker
 
 _STATUS_KIND = {
     ActionStatus.OPEN.value: "warning",
@@ -64,12 +71,20 @@ def _render_page_header() -> None:
     st.markdown(
         """
         <div class="ds-page-head">
-          <div>
-            <div class="ds-page-kicker">Action Register</div>
-            <h1>Work item control board</h1>
-            <div class="ds-page-copy">
-              Convert design changes, RFIs, defects, and procurement impacts into
-              owned actions with priority, trade, due date, and source traceability.
+          <div class="ds-page-head-body">
+            <div class="ds-page-icon">
+                <svg viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg">
+                    <path d="M13 2L4 14h8l-1 8 9-12h-8Z"/>
+                    <path d="M4 14h8" opacity="0.4"/>
+                </svg>
+            </div>
+            <div>
+              <div class="ds-page-kicker">Action Register</div>
+              <h1>Work item control board</h1>
+              <div class="ds-page-copy">
+                Convert design changes, RFIs, defects, and procurement impacts into
+                owned actions with priority, trade, due date, and source traceability.
+              </div>
             </div>
           </div>
           <div class="ds-page-meta">
@@ -192,10 +207,13 @@ def _create_form(project_id: str) -> None:
                 index=_STATUS_OPTIONS.index(ActionStatus.OPEN.value),
             )
             col_d, col_e = st.columns(2)
-            assignee = col_d.text_input(
-                "Assignee (optional)",
-                placeholder="Free text — name or role",
-            )
+            with col_d:
+                assignee = person_picker(
+                    project_id,
+                    key="act_assignee_picker",
+                    label="Assignee (optional)",
+                    value=prefill.get("assignee", ""),
+                )
             has_due = col_e.checkbox("Set due date", value=False)
             due_date = (
                 col_e.date_input("Due date", value=date.today(), format="DD/MM/YYYY")
@@ -238,9 +256,20 @@ def _filters_toolbar() -> dict:
         "Filters",
         "Narrow by status, priority, trade, and assignee without losing the detail panel.",
     )
+    prefill = st.session_state.pop("actions_prefill", {}) or {}
+    saved = get_page_filters("actions")
+    if prefill.get("status_filter"):
+        saved = {**saved, "status_filter": prefill["status_filter"]}
+        set_page_filters("actions", saved)
     col_status, col_priority, col_trade, col_assignee = st.columns(4)
+    status_options = ("(any)", *_STATUS_OPTIONS)
+    status_default = saved.get("status_filter", "(any)")
+    status_index = status_options.index(status_default) if status_default in status_options else 0
     status_filter = col_status.selectbox(
-        "Status", options=("(any)", *_STATUS_OPTIONS), key="actions_f_status"
+        "Status",
+        options=status_options,
+        index=status_index,
+        key="act_status_filter",
     )
     priority_filter = col_priority.selectbox(
         "Priority", options=("(any)", *_PRIORITY_OPTIONS), key="actions_f_priority"
@@ -248,22 +277,47 @@ def _filters_toolbar() -> dict:
     trade_filter = col_trade.selectbox(
         "Trade", options=("(any)", *_TRADE_OPTIONS), key="actions_f_trade"
     )
-    assignee_filter = col_assignee.text_input(
-        "Assignee", placeholder="(any)", key="actions_f_assignee"
+    with col_assignee:
+        assignee_filter = person_picker(
+            st.session_state.get("sel_project_id", ""),
+            key="act_owner_filter",
+            label="Assignee",
+        )
+    source_filter = st.radio(
+        "Source",
+        ["All", "From Compare", "From Document", "Manual"],
+        horizontal=True,
+        key="actions_source_chip",
+    )
+    set_page_filters(
+        "actions",
+        {
+            "status_filter": status_filter,
+            "source": source_filter,
+        },
     )
     return {
         "status_filter": None if status_filter == "(any)" else status_filter,
         "priority_filter": None if priority_filter == "(any)" else priority_filter,
         "trade_filter": None if trade_filter == "(any)" else trade_filter,
         "assignee_filter": assignee_filter or None,
+        "source_filter": source_filter,
     }
 
 
 def _rows_to_df(rows: list[dict]) -> pd.DataFrame:
     if not rows:
         return pd.DataFrame()
+    today = date.today()
+    closed = (ActionStatus.DONE.value, ActionStatus.CANCELLED.value)
     out = []
     for row in rows:
+        overdue = is_overdue(
+            row.get("due_date"), row["status"], closed_statuses=closed, today=today
+        )
+        due_display = _fmt_raw_date(row.get("due_date"))
+        if overdue and due_display:
+            due_display = f"🔴 {due_display}"
         out.append(
             {
                 "Title": row["title"],
@@ -271,7 +325,7 @@ def _rows_to_df(rows: list[dict]) -> pd.DataFrame:
                 "Priority": row["priority"],
                 "Status": row["status"],
                 "Assignee": row.get("assignee") or "—",
-                "Due": _fmt_raw_date(row.get("due_date")),
+                "Due": due_display,
                 "Source": (
                     f"compare={row['source_compare_id']}"
                     if row.get("source_compare_id")
@@ -337,7 +391,91 @@ def _render_detail(project_id: str, rows: list[dict]) -> None:
             if selected.get("notes"):
                 st.caption(f"Notes: {selected['notes']}")
 
+        if selected.get("source_compare_id"):
+            with st.expander("Origin: Compare result", expanded=False):
+                cmp_raw = st.session_state.get(f"cmp_last_result_{project_id}")
+                if cmp_raw and cmp_raw.get("compare_id") == selected["source_compare_id"]:
+                    st.write(
+                        f"**Left:** {cmp_raw.get('left_label', '—')} | "
+                        f"**Right:** {cmp_raw.get('right_label', '—')}"
+                    )
+                    st.write(f"**Status:** {cmp_raw.get('diff_status', '—')}")
+                else:
+                    st.caption(
+                        f"Compare ID: `{selected['source_compare_id']}` "
+                        "(load Compare page to see full result)"
+                    )
+                if st.button(
+                    "Open in Compare",
+                    key=f"action_open_cmp_{selected['action_id']}",
+                ):
+                    navigate_with_prefill(
+                        "Revision Compare",
+                        "cmp_prefill",
+                        {"compare_id": selected["source_compare_id"]},
+                    )
+        if selected.get("source_document_id"):
+            with st.expander("Origin: Document", expanded=False):
+                st.caption(f"Document ID: `{selected['source_document_id']}`")
+                if st.button(
+                    "Open in Register",
+                    key=f"action_open_doc_{selected['action_id']}",
+                ):
+                    navigate_with_prefill(
+                        "Document Register",
+                        "register_prefill",
+                        {"document_id": selected["source_document_id"]},
+                    )
+        if st.button("Convert to RFI", key=f"action_to_rfi_{selected['action_id']}"):
+            navigate_with_prefill(
+                "RFIs",
+                "rfis_prefill",
+                {
+                    "subject": selected["title"],
+                    "description": selected.get("description") or "",
+                    "trade": selected.get("trade") or "",
+                },
+            )
+
         _render_patch_panel(project_id, selected)
+
+
+def _render_kanban(rows: list[dict]) -> None:
+    st.caption(
+        "ℹ️ Drag-and-drop is not supported — change status using the **Edit** form "
+        "below or in the Action detail panel."
+    )
+    today = date.today()
+    closed = (ActionStatus.DONE.value, ActionStatus.CANCELLED.value)
+    col_open, col_progress, col_done = st.columns(3)
+    buckets = {
+        ActionStatus.OPEN.value: col_open,
+        ActionStatus.IN_PROGRESS.value: col_progress,
+        ActionStatus.DONE.value: col_done,
+    }
+    for label, col in [
+        ("Open", col_open),
+        ("In Progress", col_progress),
+        ("Done", col_done),
+    ]:
+        col.markdown(f"**{label}**")
+    for action in rows:
+        target = buckets.get(action["status"], col_open)
+        overdue = is_overdue(
+            action.get("due_date"), action["status"], closed_statuses=closed, today=today
+        )
+        title_prefix = "🔴 " if overdue else ""
+        with target:
+            with st.container(border=True):
+                st.markdown(f"**{title_prefix}{action['title']}**")
+                st.caption(
+                    f"Due: {_fmt_raw_date(action.get('due_date')) or '—'} · "
+                    f"{action.get('assignee') or 'Unassigned'}"
+                )
+                status_badge(
+                    action["priority"],
+                    _PRIORITY_KIND.get(action["priority"], "muted"),
+                )
 
 
 def _render_patch_panel(project_id: str, row: dict) -> None:
@@ -434,7 +572,6 @@ def _render_patch_panel(project_id: str, row: dict) -> None:
 
 
 def render() -> None:
-    st.header("Action Register")
     _render_page_header()
     project_id = _require_project()
     if project_id is None:
@@ -446,7 +583,18 @@ def render() -> None:
     with st.container(border=True):
         filters = _filters_toolbar()
 
+    source_filter = filters.pop("source_filter", "All")
     rows = action_service.list(project_id, **filters)
+    if source_filter == "From Compare":
+        rows = [row for row in rows if row.get("source_compare_id")]
+    elif source_filter == "From Document":
+        rows = [row for row in rows if row.get("source_document_id")]
+    elif source_filter == "Manual":
+        rows = [
+            row
+            for row in rows
+            if not row.get("source_compare_id") and not row.get("source_document_id")
+        ]
     _render_summary(rows)
     if not rows:
         st.info(
@@ -455,8 +603,13 @@ def render() -> None:
         )
         return
 
-    df = _rows_to_df(rows)
     st.markdown(f"**{len(rows)} action(s)**")
+    view = st.radio("View", ["Table", "Kanban"], horizontal=True, key="actions_view_toggle")
+    if view == "Kanban":
+        _render_kanban(rows)
+        return
+
+    df = _rows_to_df(rows)
     table_col, detail_col = st.columns([1.45, 1])
     with table_col:
         with st.container(border=True):
@@ -469,5 +622,27 @@ def render() -> None:
                 use_container_width=True,
                 hide_index=True,
             )
+            for action in rows:
+                src_cols = st.columns([1, 1, 3])
+                if action.get("source_compare_id") and src_cols[0].button(
+                    "Compare",
+                    key=f"action_src_cmp_{action['action_id']}",
+                    use_container_width=True,
+                ):
+                    navigate_with_prefill(
+                        "Revision Compare",
+                        "cmp_prefill",
+                        {"compare_id": action["source_compare_id"]},
+                    )
+                if action.get("source_document_id") and src_cols[1].button(
+                    "Document",
+                    key=f"action_src_doc_{action['action_id']}",
+                    use_container_width=True,
+                ):
+                    navigate_with_prefill(
+                        "Document Register",
+                        "register_prefill",
+                        {"document_id": action["source_document_id"]},
+                    )
     with detail_col:
         _render_detail(project_id, rows)

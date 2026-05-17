@@ -59,8 +59,8 @@ def test_ai_assistant_cockpit_renders_when_ollama_unavailable(
     app.run()
 
     assert not app.exception
-    # Page header.
-    assert any("Local AI Assistant" in node.value for node in app.header)
+    # Page header now rendered via st.markdown (ds-page-head).
+    assert any("Local AI Assistant" in node.value for node in app.markdown)
     # Embedded draft panel title.
     assert any(
         "AI: project health summary" in node.value for node in app.markdown

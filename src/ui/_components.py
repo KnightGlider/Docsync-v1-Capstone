@@ -6,10 +6,27 @@ calls that mutate state; no direct DB or file I/O.
 
 from __future__ import annotations
 
+import time
+
 import streamlit as st
 
 from src import config
 from src.services import project_service
+
+_SIDEBAR_PROJECTS_KEY = "_sidebar_projects_cache"
+_SIDEBAR_PROJECTS_TS = "_sidebar_projects_ts"
+_SIDEBAR_PROJECTS_TTL = 60
+
+
+def _get_sidebar_projects():
+    """Session-state TTL cache for the sidebar project list (60 s)."""
+    now = time.monotonic()
+    if now - st.session_state.get(_SIDEBAR_PROJECTS_TS, 0) < _SIDEBAR_PROJECTS_TTL:
+        return st.session_state.get(_SIDEBAR_PROJECTS_KEY, [])
+    projects = project_service.list_projects()
+    st.session_state[_SIDEBAR_PROJECTS_KEY] = projects
+    st.session_state[_SIDEBAR_PROJECTS_TS] = now
+    return projects
 
 _BADGE_COLORS = {
     "info": ("#DDEAF5", "#1E466D"),
@@ -606,6 +623,8 @@ def render_theme() -> None:
             align-items: flex-start;
             gap: 1.1rem;
             flex: 1;
+            min-width: 0;
+            overflow: hidden;
         }
 
         .ds-page-icon {
@@ -628,6 +647,10 @@ def render_theme() -> None:
 
         .ds-page-head h1 {
             margin: .15rem 0 .25rem;
+            overflow-wrap: break-word;
+            word-break: break-word;
+            white-space: normal;
+            max-width: 100%;
         }
 
         .ds-page-kicker {
@@ -1477,6 +1500,149 @@ def render_theme() -> None:
             font-weight: 720;
         }
 
+        /* ── Equipment Document Search — tag-grouped results ── */
+        .ds-equip-results {
+            display: flex;
+            flex-direction: column;
+            gap: .7rem;
+            margin-top: .5rem;
+        }
+        .ds-equip-tag-card {
+            border: 1px solid var(--ds-line);
+            border-left: 3px solid var(--ds-blue);
+            border-radius: var(--ds-radius);
+            background: linear-gradient(180deg, rgba(255,255,255,.98), rgba(246,249,248,.94));
+            overflow: hidden;
+        }
+        .ds-equip-tag-header {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            padding: .55rem .9rem;
+            background: rgba(59,130,246,.04);
+            border-bottom: 1px solid var(--ds-line);
+        }
+        .ds-equip-tag-name {
+            font-family: "DM Mono", "Fira Code", monospace;
+            font-size: .87rem;
+            font-weight: 700;
+            color: var(--ds-ink);
+            letter-spacing: .04em;
+        }
+        .ds-equip-tag-chips { display: flex; gap: .3rem; align-items: center; }
+        .ds-equip-chip {
+            font-size: .6rem;
+            font-weight: 800;
+            text-transform: uppercase;
+            letter-spacing: .065em;
+            padding: .16rem .48rem;
+            border-radius: 99px;
+            background: rgba(59,130,246,.08);
+            color: var(--ds-blue);
+            border: 1px solid rgba(59,130,246,.18);
+        }
+        .ds-equip-doc-row {
+            padding: .5rem .9rem;
+            border-bottom: 1px solid var(--ds-line);
+        }
+        .ds-equip-doc-row:last-child { border-bottom: none; }
+        .ds-equip-doc-header {
+            display: flex;
+            align-items: center;
+            gap: .4rem;
+            margin-bottom: .4rem;
+            flex-wrap: nowrap;
+            overflow: hidden;
+        }
+        .ds-equip-doc-icon {
+            width: 12px;
+            height: 12px;
+            color: var(--ds-faint);
+            flex-shrink: 0;
+        }
+        .ds-equip-doc-name {
+            font-size: .74rem;
+            font-weight: 600;
+            color: var(--ds-muted);
+            max-width: 400px;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+            flex-shrink: 1;
+        }
+        .ds-equip-doc-series {
+            font-size: .62rem;
+            color: var(--ds-faint);
+            padding: .1rem .36rem;
+            background: rgba(0,0,0,.04);
+            border-radius: 4px;
+            white-space: nowrap;
+            flex-shrink: 0;
+        }
+        .ds-equip-doc-rev {
+            font-size: .62rem;
+            font-family: "DM Mono", monospace;
+            color: var(--ds-faint);
+            white-space: nowrap;
+            flex-shrink: 0;
+        }
+        .ds-equip-fact-table {
+            width: 100%;
+            border-collapse: collapse;
+            font-size: .74rem;
+            table-layout: fixed;
+        }
+        .ds-equip-fact-table thead th {
+            padding: .26rem .52rem;
+            text-align: left;
+            font-size: .58rem;
+            font-weight: 800;
+            text-transform: uppercase;
+            letter-spacing: .07em;
+            color: var(--ds-faint);
+            border-bottom: 1px solid var(--ds-line);
+        }
+        .ds-equip-fact-row td {
+            padding: .28rem .52rem;
+            border-bottom: 1px solid rgba(44,100,180,.05);
+            vertical-align: middle;
+            overflow: hidden;
+        }
+        .ds-equip-fact-row:last-child td { border-bottom: none; }
+        .ds-equip-fact-row.mentioned { opacity: .4; }
+        .ds-equip-fact-attr {
+            font-family: "DM Mono", monospace;
+            font-size: .69rem;
+            color: var(--ds-muted);
+        }
+        .ds-equip-fact-value { font-weight: 650; }
+        .ds-equip-fact-evidence {
+            font-size: .69rem;
+            color: var(--ds-muted);
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+            cursor: help;
+        }
+        .ds-equip-fact-conf {
+            text-align: right;
+            font-size: .69rem;
+            font-family: "DM Mono", monospace;
+        }
+        .ds-equip-conf--high { color: var(--ds-green); }
+        .ds-equip-conf--med  { color: var(--ds-amber); }
+        .ds-equip-conf--low  { color: var(--ds-red); }
+        .ds-equip-canon {
+            display: inline-block;
+            font-size: .68rem;
+            padding: .1rem .38rem;
+            border-radius: 4px;
+            white-space: nowrap;
+        }
+        .ds-equip-canon--match { background: rgba(16,185,129,.1); color: #059669; }
+        .ds-equip-canon--diff  { background: rgba(245,158,11,.1); color: #d97706; }
+        .ds-equip-canon--none  { color: var(--ds-faint); }
+
         .ds-tender-summary {
             display: grid;
             grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -2017,7 +2183,6 @@ def render_theme() -> None:
             """,
             unsafe_allow_html=True,
         )
-
 
 def render_premium_overlay() -> None:
     """Blueprint Command / Blueprint Day — theme overlay on top of render_theme().
@@ -2634,15 +2799,34 @@ def render_premium_overlay() -> None:
         }
 
         /* ─────────────────────────────────────────────────────────────────────
-           DATA TABLES — dark glass
+           DATA TABLES — dark glass wrapper
+           config.toml is base=light so the canvas inside renders with light
+           colors. We invert the iframe with CSS filter so it appears dark.
+           invert(1): white→#070503, navy text→cream, blue→amber (our accent).
         ───────────────────────────────────────────────────────────────────── */
         div[data-testid="stDataFrame"],
         div[data-testid="stDataEditor"] {
-            background: rgba(8,13,20,0.95) !important;
-            border: 1px solid rgba(44,100,180,0.22) !important;
+            background: #080e1a !important;
+            border: 1px solid rgba(44,100,180,0.28) !important;
+            border-top: 1px solid rgba(44,100,180,0.50) !important;
             border-radius: 10px !important;
-            box-shadow: 0 12px 28px rgba(0,0,0,0.36) !important;
+            box-shadow:
+                inset 0 1px 0 rgba(255,255,255,0.05),
+                0 12px 32px rgba(0,0,0,0.45) !important;
             overflow: hidden !important;
+        }
+
+        /* Invert the light-theme canvas to produce a dark-looking grid */
+        div[data-testid="stDataFrame"] iframe,
+        div[data-testid="stDataEditor"] iframe {
+            filter: invert(1) !important;
+        }
+
+        /* Toolbar strip above data editors */
+        div[data-testid="stDataFrame"] [data-testid="stElementToolbar"],
+        div[data-testid="stDataEditor"] [data-testid="stElementToolbar"] {
+            background: rgba(8,13,20,0.90) !important;
+            border-bottom: 1px solid rgba(44,100,180,0.18) !important;
         }
 
         /* ─────────────────────────────────────────────────────────────────────
@@ -2813,6 +2997,26 @@ def render_premium_overlay() -> None:
         .ds-tag-pill--unverified,
         .ds-tag-pill--missing    { background: rgba(77,98,120,0.18) !important; color: #4d6278 !important; border-color: rgba(77,98,120,0.25) !important; }
         .ds-tag-pill--canonical  { background: rgba(56,189,248,0.12) !important; color: #38bdf8 !important; border-color: rgba(56,189,248,0.28) !important; }
+
+        /* Equipment tag cards — dark */
+        .ds-equip-tag-card { background: linear-gradient(145deg,#111a27,#0d1520) !important; border-color: rgba(44,100,180,.20) !important; border-left-color: #3b82f6 !important; }
+        .ds-equip-tag-header { background: rgba(59,130,246,.05) !important; border-bottom-color: rgba(44,100,180,.15) !important; }
+        .ds-equip-tag-name { color: #e8edf5 !important; }
+        .ds-equip-chip { background: rgba(59,130,246,.13) !important; color: #60a5fa !important; border-color: rgba(59,130,246,.28) !important; }
+        .ds-equip-doc-row { border-bottom-color: rgba(44,100,180,.09) !important; }
+        .ds-equip-doc-name { color: #8fa3be !important; }
+        .ds-equip-doc-series { background: rgba(255,255,255,.04) !important; color: #4d6278 !important; }
+        .ds-equip-doc-rev, .ds-equip-doc-icon { color: #4d6278 !important; }
+        .ds-equip-fact-table thead th { color: #4d6278 !important; border-bottom-color: rgba(44,100,180,.14) !important; }
+        .ds-equip-fact-row td { border-bottom-color: rgba(44,100,180,.06) !important; color: #c8d8e8 !important; }
+        .ds-equip-fact-attr { color: #8fa3be !important; }
+        .ds-equip-fact-evidence { color: #8fa3be !important; }
+        .ds-equip-conf--high { color: #34d399 !important; }
+        .ds-equip-conf--med  { color: #fbbf24 !important; }
+        .ds-equip-conf--low  { color: #f87171 !important; }
+        .ds-equip-canon--match { background: rgba(16,185,129,.12) !important; color: #34d399 !important; }
+        .ds-equip-canon--diff  { background: rgba(245,158,11,.12) !important; color: #fbbf24 !important; }
+        .ds-equip-canon--none  { color: #4d6278 !important; }
 
         /* ─────────────────────────────────────────────────────────────────────
            STAT CARDS — dark glass with left accent bar, hover lift
@@ -3426,6 +3630,18 @@ def render_premium_overlay() -> None:
             }
 
             /* ──────────────────────────────────────────────────────────────────
+               TOPBAR — crisp white bar with ink-blue border in light mode
+            ────────────────────────────────────────────────────────────────── */
+            [data-testid="stHeader"] {
+                background: rgba(250,252,254,0.95) !important;
+                backdrop-filter: blur(18px) !important;
+                border-bottom: 1px solid rgba(200,214,224,0.75) !important;
+                box-shadow:
+                    0 1px 0 rgba(255,255,255,0.90),
+                    0 4px 16px rgba(15,28,42,0.05) !important;
+            }
+
+            /* ──────────────────────────────────────────────────────────────────
                PAGE CONTAINER
             ────────────────────────────────────────────────────────────────── */
             .block-container {
@@ -3766,15 +3982,27 @@ def render_premium_overlay() -> None:
             }
 
             /* ──────────────────────────────────────────────────────────────────
-               DATA TABLES
+               DATA TABLES — clean light card
+               config.toml is base=light so the canvas renders with light
+               colors natively in this mode. No filter needed here.
             ────────────────────────────────────────────────────────────────── */
             div[data-testid="stDataFrame"],
             div[data-testid="stDataEditor"] {
                 background: #ffffff !important;
                 border: 1px solid #dae1ea !important;
+                border-top: 2px solid #2563eb !important;
                 border-radius: 10px !important;
-                box-shadow: 0 8px 20px rgba(15,28,42,0.06) !important;
+                box-shadow:
+                    inset 0 1px 0 rgba(255,255,255,0.90),
+                    0 4px 16px rgba(15,28,42,0.07) !important;
                 overflow: hidden !important;
+            }
+
+            /* Explicitly undo the dark-mode invert so light mode is pristine */
+            div[data-testid="stDataFrame"] iframe,
+            div[data-testid="stDataEditor"] iframe {
+                filter: none !important;
+                color-scheme: light !important;
             }
 
             /* ──────────────────────────────────────────────────────────────────
@@ -3797,7 +4025,7 @@ def render_premium_overlay() -> None:
             }
 
             /* ──────────────────────────────────────────────────────────────────
-               SCROLLBAR — light blue
+               SCROLLBAR — Blueprint Day light blue
             ────────────────────────────────────────────────────────────────── */
             ::-webkit-scrollbar              { width: 5px; height: 5px; }
             ::-webkit-scrollbar-track        { background: #f0f3f6; border-radius: 999px; }
@@ -3885,26 +4113,71 @@ def render_premium_overlay() -> None:
             .ds-tag-pill--missing    { background: rgba(132,153,174,0.12) !important; color: #8499ae !important; border-color: rgba(132,153,174,0.25) !important; }
             .ds-tag-pill--canonical  { background: rgba(3,105,161,0.10) !important; color: #0369a1 !important; border-color: rgba(3,105,161,0.25) !important; }
 
+            /* Equipment tag cards — light */
+            .ds-equip-tag-card { background: linear-gradient(170deg,#ffffff,#f8fafc) !important; border-color: #dae1ea !important; border-left-color: #2563eb !important; }
+            .ds-equip-tag-header { background: rgba(37,99,235,.03) !important; border-bottom-color: #dae1ea !important; }
+            .ds-equip-tag-name { color: #0f1c2a !important; }
+            .ds-equip-chip { background: rgba(37,99,235,.07) !important; color: #1d4ed8 !important; border-color: rgba(37,99,235,.14) !important; }
+            .ds-equip-doc-row { border-bottom-color: #edf0f4 !important; }
+            .ds-equip-doc-name { color: #374151 !important; }
+            .ds-equip-doc-series { background: rgba(0,0,0,.04) !important; color: #6b7280 !important; }
+            .ds-equip-doc-rev, .ds-equip-doc-icon { color: #9ca3af !important; }
+            .ds-equip-fact-table thead th { color: #8499ae !important; border-bottom-color: #dae1ea !important; }
+            .ds-equip-fact-row td { border-bottom-color: rgba(218,225,234,.6) !important; color: #0f1c2a !important; }
+            .ds-equip-fact-attr { color: #6b7280 !important; }
+            .ds-equip-fact-evidence { color: #6b7280 !important; }
+            .ds-equip-conf--high { color: #047857 !important; }
+            .ds-equip-conf--med  { color: #b45309 !important; }
+            .ds-equip-conf--low  { color: #b91c1c !important; }
+            .ds-equip-canon--match { background: rgba(5,150,105,.10) !important; color: #047857 !important; }
+            .ds-equip-canon--diff  { background: rgba(217,119,6,.10) !important; color: #b45309 !important; }
+            .ds-equip-canon--none  { color: #9ca3af !important; }
+
             /* ──────────────────────────────────────────────────────────────────
-               STAT CARDS — white glass with left accent bar
+               STAT CARDS — white glass with left accent bar (all variants)
             ────────────────────────────────────────────────────────────────── */
             .ds-compare-stat,
             .ds-proc-stat,
             .ds-equip-stat,
             .ds-tender-stat,
             .ds-tag-stat,
+            .ds-rfi-stat,
+            .ds-defect-stat,
+            .ds-action-stat,
+            .ds-ai-stat,
+            .ds-knowledge-stat,
+            .ds-audit-stat,
             .ds-ai-review-stat {
-                background: linear-gradient(170deg, #ffffff, #f8fafc) !important;
+                background: linear-gradient(170deg, #ffffff 0%, #f7fafd 100%) !important;
                 border: 1px solid #dae1ea !important;
                 border-radius: 10px !important;
-                box-shadow: 0 8px 20px rgba(15,28,42,0.06) !important;
+                box-shadow:
+                    inset 0 1px 0 rgba(255,255,255,0.90),
+                    0 8px 20px rgba(15,28,42,0.06) !important;
                 transition: transform 200ms, box-shadow 200ms !important;
             }
 
             .ds-compare-stat:hover, .ds-proc-stat:hover,
-            .ds-equip-stat:hover, .ds-tender-stat:hover, .ds-tag-stat:hover {
+            .ds-equip-stat:hover, .ds-tender-stat:hover, .ds-tag-stat:hover,
+            .ds-rfi-stat:hover, .ds-defect-stat:hover, .ds-action-stat:hover,
+            .ds-ai-stat:hover, .ds-knowledge-stat:hover, .ds-audit-stat:hover {
                 transform: translateY(-3px) !important;
-                box-shadow: 0 16px 36px rgba(15,28,42,0.10) !important;
+                box-shadow:
+                    inset 0 1px 0 rgba(255,255,255,0.90),
+                    0 16px 36px rgba(15,28,42,0.10) !important;
+            }
+
+            /* Stat text colors */
+            .ds-proc-stat span, .ds-equip-stat span, .ds-tender-stat span,
+            .ds-rfi-stat span, .ds-defect-stat span, .ds-action-stat span,
+            .ds-ai-stat span, .ds-knowledge-stat span, .ds-audit-stat span {
+                color: #8499ae !important;
+            }
+
+            .ds-proc-stat em, .ds-equip-stat em, .ds-tender-stat em,
+            .ds-rfi-stat em, .ds-defect-stat em, .ds-action-stat em,
+            .ds-ai-stat em, .ds-knowledge-stat em, .ds-audit-stat em {
+                color: #4a6378 !important;
             }
 
             .ds-compare-stat-value {
@@ -3913,16 +4186,26 @@ def render_premium_overlay() -> None:
                 letter-spacing: -0.035em !important; color: #0f1c2a !important;
             }
 
-            .ds-proc-stat strong, .ds-equip-stat strong, .ds-tender-stat strong, .ds-tag-stat strong {
+            .ds-proc-stat strong, .ds-equip-stat strong, .ds-tender-stat strong,
+            .ds-tag-stat strong, .ds-rfi-stat strong, .ds-defect-stat strong,
+            .ds-action-stat strong, .ds-ai-stat strong, .ds-knowledge-stat strong,
+            .ds-audit-stat strong {
                 font-family: "Syne", sans-serif !important;
                 font-size: 1.6rem !important; font-weight: 800 !important;
                 letter-spacing: -0.025em !important; color: #0f1c2a !important;
             }
 
-            .ds-proc-stat::before, .ds-equip-stat::before, .ds-tender-stat::before {
+            .ds-proc-stat::before, .ds-equip-stat::before, .ds-tender-stat::before,
+            .ds-rfi-stat::before, .ds-defect-stat::before, .ds-action-stat::before,
+            .ds-ai-stat::before, .ds-knowledge-stat::before, .ds-audit-stat::before {
                 width: 5px !important; border-radius: 0 3px 3px 0 !important;
                 animation: prem-bar-grow 600ms cubic-bezier(0.16,1,0.3,1) 120ms both !important;
             }
+
+            /* Compare stat label and muted text */
+            .ds-compare-stat-label { color: #8499ae !important; }
+            .ds-ai-review-stat strong { color: #0f1c2a !important; }
+            .ds-ai-review-stat span   { color: #8499ae !important; }
 
             /* ──────────────────────────────────────────────────────────────────
                HEALTH RING — white inner circle
@@ -4226,6 +4509,281 @@ def render_premium_overlay() -> None:
             [data-testid="stMarkdownContainer"] li { color: #0f1c2a !important; }
             [data-testid="stMarkdownContainer"] a { color: #2563eb !important; }
             [data-testid="stMarkdownContainer"] a:hover { color: #d97706 !important; }
+
+            /* ──────────────────────────────────────────────────────────────────
+               VERTICAL BLOCK WRAPPERS — crisp white card
+            ────────────────────────────────────────────────────────────────── */
+            [data-testid="stVerticalBlockBorderWrapper"] {
+                background: rgba(255,255,255,0.92) !important;
+                border: 1px solid #dae1ea !important;
+                border-top: 1px solid #c8d6e2 !important;
+                border-radius: 12px !important;
+                box-shadow:
+                    inset 0 1px 0 rgba(255,255,255,0.90),
+                    0 12px 30px rgba(15,28,42,0.07) !important;
+            }
+
+            /* ──────────────────────────────────────────────────────────────────
+               CHECKBOXES / RADIO — blue accent in light mode
+            ────────────────────────────────────────────────────────────────── */
+            [data-testid="stCheckbox"] label p,
+            [data-testid="stRadio"] label p {
+                color: #0f1c2a !important;
+            }
+
+            [data-baseweb="checkbox"] [role="checkbox"],
+            [data-baseweb="radio"] [role="radio"] {
+                border-color: #c8d6e2 !important;
+            }
+
+            [data-baseweb="checkbox"] [role="checkbox"][aria-checked="true"],
+            [data-baseweb="radio"] [role="radio"][aria-checked="true"] {
+                background: #2563eb !important;
+                border-color: #2563eb !important;
+            }
+
+            /* ──────────────────────────────────────────────────────────────────
+               SELECT BOX DROPDOWN — white with ink text
+            ────────────────────────────────────────────────────────────────── */
+            [data-baseweb="popover"] ul {
+                background: #ffffff !important;
+                border: 1px solid #dae1ea !important;
+                box-shadow: 0 16px 40px rgba(15,28,42,0.14) !important;
+            }
+
+            [data-baseweb="popover"] ul li {
+                color: #0f1c2a !important;
+            }
+
+            [data-baseweb="popover"] ul li[aria-selected="true"] {
+                background: rgba(37,99,235,0.07) !important;
+                color: #0f1c2a !important;
+            }
+
+            [data-baseweb="popover"] ul li:hover {
+                background: rgba(37,99,235,0.05) !important;
+            }
+
+            /* ──────────────────────────────────────────────────────────────────
+               NUMBER INPUT — light
+            ────────────────────────────────────────────────────────────────── */
+            [data-testid="stNumberInput"] input,
+            [data-testid="stTextInput"] input,
+            [data-testid="stDateInput"] input {
+                color: #0f1c2a !important;
+                background: #ffffff !important;
+            }
+
+            /* ──────────────────────────────────────────────────────────────────
+               TENDER RISK CARD — warm white tint
+            ────────────────────────────────────────────────────────────────── */
+            .ds-tender-risk {
+                background: linear-gradient(170deg, #ffffff, #fdf8f3) !important;
+                border: 1px solid #e8dfd0 !important;
+                box-shadow: 0 12px 28px rgba(15,28,42,0.07) !important;
+            }
+
+            .ds-tender-risk span  { color: #8499ae !important; }
+            .ds-tender-risk strong { color: #0f1c2a !important; }
+            .ds-tender-risk em    { color: #4a6378 !important; }
+
+            .ds-tender-risk.high {
+                background: linear-gradient(170deg, #fff8f7, #fff4f2) !important;
+                border-color: rgba(220,38,38,0.25) !important;
+            }
+
+            /* ──────────────────────────────────────────────────────────────────
+               SECTION DIVIDERS + SECTION TITLES
+            ────────────────────────────────────────────────────────────────── */
+            .ds-section-title h3 { color: #0f1c2a !important; }
+            .ds-compare-stat-label, .ds-tag-stat span { color: #8499ae !important; }
+            </style>
+            """,
+            unsafe_allow_html=True,
+        )
+
+    # Final overlay-level contrast patch. This must run after both Blueprint
+    # Command and Blueprint Day blocks, because Streamlit/BaseWeb sometimes
+    # reintroduce light button/dialog/card surfaces after the base theme.
+    if mode == "dark":
+        st.markdown(
+            """
+            <style>
+            .ds-defect-stat,
+            .ds-rfi-stat,
+            .ds-action-stat,
+            .ds-equip-stat,
+            .ds-tender-stat,
+            .ds-proc-stat,
+            .ds-ai-stat,
+            .ds-knowledge-stat,
+            .ds-audit-stat,
+            .ds-equip-tag-card {
+                background: linear-gradient(170deg, #111a27 0%, #0d1520 100%) !important;
+                border-color: rgba(44,100,180,0.28) !important;
+                box-shadow:
+                    inset 0 1px 0 rgba(255,255,255,0.06),
+                    0 16px 34px rgba(0,0,0,0.34) !important;
+            }
+
+            .ds-defect-stat span,
+            .ds-rfi-stat span,
+            .ds-action-stat span,
+            .ds-equip-stat span,
+            .ds-tender-stat span,
+            .ds-proc-stat span,
+            .ds-ai-stat span,
+            .ds-knowledge-stat span,
+            .ds-audit-stat span,
+            .ds-equip-fact-table th,
+            .ds-equip-doc-rev,
+            .ds-equip-doc-icon {
+                color: #9fb3cc !important;
+            }
+
+            .ds-defect-stat strong,
+            .ds-rfi-stat strong,
+            .ds-action-stat strong,
+            .ds-equip-stat strong,
+            .ds-tender-stat strong,
+            .ds-proc-stat strong,
+            .ds-ai-stat strong,
+            .ds-knowledge-stat strong,
+            .ds-audit-stat strong,
+            .ds-equip-tag-name,
+            .ds-equip-doc-name,
+            .ds-equip-fact-value {
+                color: #f2f6fb !important;
+            }
+
+            .ds-defect-stat em,
+            .ds-rfi-stat em,
+            .ds-action-stat em,
+            .ds-equip-stat em,
+            .ds-tender-stat em,
+            .ds-proc-stat em,
+            .ds-ai-stat em,
+            .ds-knowledge-stat em,
+            .ds-audit-stat em,
+            .ds-equip-fact-attr,
+            .ds-equip-fact-evidence {
+                color: #b8c7da !important;
+            }
+
+            .ds-equip-tag-header,
+            .ds-equip-doc-row {
+                background: rgba(44,100,180,0.06) !important;
+                border-color: rgba(44,100,180,0.18) !important;
+            }
+
+            .stButton > button,
+            .stDownloadButton > button,
+            .stFormSubmitButton > button {
+                background: #121c2a !important;
+                color: #f2f6fb !important;
+                border-color: rgba(44,100,180,0.36) !important;
+            }
+
+            .stButton > button:hover,
+            .stDownloadButton > button:hover,
+            .stFormSubmitButton > button:hover {
+                background: #17263a !important;
+                color: #ffffff !important;
+                border-color: rgba(245,158,11,0.55) !important;
+            }
+
+            div[role="dialog"],
+            div[data-testid="stDialog"] {
+                background: #0e1724 !important;
+                color: #f2f6fb !important;
+                border: 1px solid rgba(44,100,180,0.30) !important;
+                box-shadow: 0 28px 80px rgba(0,0,0,0.62) !important;
+            }
+
+            div[role="dialog"] h1,
+            div[role="dialog"] h2,
+            div[role="dialog"] h3,
+            div[role="dialog"] p,
+            div[role="dialog"] label,
+            div[role="dialog"] span,
+            div[role="dialog"] [data-testid="stMarkdownContainer"],
+            div[role="dialog"] [data-testid="stCaptionContainer"] {
+                color: #f2f6fb !important;
+            }
+
+            div[role="dialog"] [data-testid="stAlert"] {
+                background: #16263a !important;
+                color: #ffffff !important;
+                border-color: rgba(59,130,246,0.45) !important;
+            }
+
+            div[role="dialog"] [data-baseweb="tab-list"] {
+                border-bottom-color: rgba(159,179,204,0.30) !important;
+            }
+
+            div[role="dialog"] [data-baseweb="tab"],
+            div[role="dialog"] [data-baseweb="tab"] button {
+                color: #b8c7da !important;
+            }
+
+            div[role="dialog"] [data-baseweb="tab"][aria-selected="true"],
+            div[role="dialog"] [data-baseweb="tab"][aria-selected="true"] button {
+                color: #f59e0b !important;
+            }
+            </style>
+            """,
+            unsafe_allow_html=True,
+        )
+    else:
+        st.markdown(
+            """
+            <style>
+            .ds-defect-stat span,
+            .ds-rfi-stat span,
+            .ds-action-stat span,
+            .ds-equip-stat span,
+            .ds-tender-stat span,
+            .ds-proc-stat span,
+            .ds-ai-stat span,
+            .ds-knowledge-stat span,
+            .ds-audit-stat span {
+                color: #53677f !important;
+            }
+
+            .ds-defect-stat strong,
+            .ds-rfi-stat strong,
+            .ds-action-stat strong,
+            .ds-equip-stat strong,
+            .ds-tender-stat strong,
+            .ds-proc-stat strong,
+            .ds-ai-stat strong,
+            .ds-knowledge-stat strong,
+            .ds-audit-stat strong {
+                color: #0f1c2a !important;
+            }
+
+            .ds-defect-stat em,
+            .ds-rfi-stat em,
+            .ds-action-stat em,
+            .ds-equip-stat em,
+            .ds-tender-stat em,
+            .ds-proc-stat em,
+            .ds-ai-stat em,
+            .ds-knowledge-stat em,
+            .ds-audit-stat em {
+                color: #33475f !important;
+            }
+
+            div[role="dialog"] h1,
+            div[role="dialog"] h2,
+            div[role="dialog"] h3,
+            div[role="dialog"] p,
+            div[role="dialog"] label,
+            div[role="dialog"] span,
+            div[role="dialog"] [data-testid="stMarkdownContainer"],
+            div[role="dialog"] [data-testid="stCaptionContainer"] {
+                color: #0f1c2a !important;
+            }
             </style>
             """,
             unsafe_allow_html=True,
@@ -4252,6 +4810,27 @@ def confirm_dialog(action_label: str, warn: str, key_prefix: str) -> bool:
         st.session_state[intent_key] = True
         st.rerun()
     return False
+
+
+def navigate_with_prefill(
+    target_page: str,
+    prefill_key: str,
+    prefill: dict,
+) -> None:
+    """Navigate to a page and pre-populate a form through session state."""
+    st.session_state[prefill_key] = prefill
+    st.session_state["nav"] = target_page
+    st.rerun()
+
+
+def get_page_filters(page: str) -> dict:
+    """Retrieve persisted filter state for a page."""
+    return st.session_state.get(f"_filters_{page}", {})
+
+
+def set_page_filters(page: str, filters: dict) -> None:
+    """Persist filter state for a page so it survives navigation."""
+    st.session_state[f"_filters_{page}"] = filters
 
 
 def render_sidebar(page_names: list[str] | None = None) -> str | None:
@@ -4311,7 +4890,7 @@ def render_sidebar(page_names: list[str] | None = None) -> str | None:
         )
         st.divider()
 
-        projects = project_service.list_projects()
+        projects = _get_sidebar_projects()
         st.caption("Project")
         if not projects:
             st.info("No projects yet. Create one on Home.")
@@ -4321,6 +4900,7 @@ def render_sidebar(page_names: list[str] | None = None) -> str | None:
             current = st.session_state.get("sel_project_id")
             if current not in labels:
                 current = projects[0].project_id
+            previous = st.session_state.get("sel_project_id")
             chosen = st.selectbox(
                 "Select project",
                 options=list(labels.keys()),
@@ -4330,6 +4910,8 @@ def render_sidebar(page_names: list[str] | None = None) -> str | None:
                 key="sidebar_project_select",
             )
             st.session_state["sel_project_id"] = chosen
+            if previous != chosen:
+                st.session_state.pop("bubble_history", None)
 
         st.divider()
         if page_names:
@@ -4361,4 +4943,8 @@ def render_sidebar(page_names: list[str] | None = None) -> str | None:
         ):
             st.session_state["ds_theme_mode"] = "light" if _mode == "dark" else "dark"
             st.rerun()
+
+        from src.ui._chat_bubble import render_chat_bubble
+
+        render_chat_bubble(st.session_state.get("sel_project_id"))
     return choice

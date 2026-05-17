@@ -274,6 +274,24 @@ def _unique_snapshot_dir(snapshots_root: Path) -> Path:
     return ensure_dir(candidate)
 
 
+def _plan_snapshot_path(snapshots_root: Path) -> Path:
+    """Compute a unique snapshot path WITHOUT creating the directory on disk.
+
+    Use this during the planning phase (inside the DB transaction) so the
+    audit payload can record the intended path before the commit. Call
+    ``ensure_dir(path)`` inside the executor closure, after the commit,
+    to actually create the directory. This prevents orphaned empty directories
+    when the audit commit fails.
+    """
+    base = _snapshot_label()
+    candidate = snapshots_root / base
+    n = 1
+    while candidate.exists():
+        candidate = snapshots_root / f"{base}_{n}"
+        n += 1
+    return candidate  # NOT created yet
+
+
 def _plan_tag_rollback(
     conn: Connection, project_id: str, run_id: str
 ) -> tuple[str, Callable[[], None]]:
@@ -342,9 +360,13 @@ def _plan_pack_rollback(
         )
 
     snapshots_root = out_dir / _SNAPSHOT_DIR_NAME
-    pre_snap_dir = _unique_snapshot_dir(snapshots_root)
+    # Plan the path without creating the directory — the directory is created
+    # inside execute() AFTER the audit row commits (H1 fix).
+    pre_snap_dir = _plan_snapshot_path(snapshots_root)
 
     def execute() -> None:
+        # Create the pre-snapshot directory now, after audit commits.
+        ensure_dir(pre_snap_dir)
         # Copy every top-level entry except the snapshots root itself.
         for entry in out_dir.iterdir():
             if entry.name == _SNAPSHOT_DIR_NAME:

@@ -1079,3 +1079,191 @@ def test_parse_equipment_schedule_normalisation_handles_garbage_input():
         "unmatched_supplier_rows": [],
         "normalisation_notes": [],
     }
+
+
+def test_parse_weekly_checkin_draft_normalises_actions():
+    parsed = ai_workflow_service.parse_weekly_checkin_draft(
+        json.dumps(
+            {
+                "follow_up_questions": ["Was AHU-LG-08 TAB completed?"],
+                "weekly_summary": "AHU works progressed.",
+                "decisions": ["Night shift agreed."],
+                "risks": ["Access permit is pending."],
+                "carry_over_items": ["Chase balancing report."],
+                "recommended_actions": [
+                    {
+                        "title": "Chase AHU-LG-08 TAB report",
+                        "description": "Confirm TAB status before commissioning.",
+                        "trade": "Commissioning",
+                        "priority": "High",
+                        "due_in_days": 7,
+                        "notes": "Weekly check-in draft.",
+                    }
+                ],
+            }
+        )
+    )
+
+    assert parsed["follow_up_questions"] == ["Was AHU-LG-08 TAB completed?"]
+    assert parsed["recommended_actions"][0]["title"] == "Chase AHU-LG-08 TAB report"
+    assert parsed["recommended_actions"][0]["trade"] == "Commissioning"
+    assert parsed["recommended_actions"][0]["priority"] == "High"
+    assert parsed["recommended_actions"][0]["status"] == "Open"
+    assert parsed["recommended_actions"][0]["due_date"] is not None
+
+
+def test_parse_weekly_checkin_draft_bad_json_is_empty():
+    assert ai_workflow_service.parse_weekly_checkin_draft("not json") == {
+        "follow_up_questions": [],
+        "weekly_summary": "",
+        "decisions": [],
+        "risks": [],
+        "carry_over_items": [],
+        "recommended_actions": [],
+    }
+
+
+def test_parse_citc_gap_fill_normalises_valid_payload_and_drops_bad_rows():
+    raw = """```json
+{
+  "suggestions": [
+    {
+      "attribute": "airflow",
+      "suggested_value": "300",
+      "unit": "L/s",
+      "confidence": "HIGH",
+      "source": "AHU schedule Rev B",
+      "flag": "Matches schematic."
+    },
+    {
+      "attribute": "location",
+      "unit": "Level 03",
+      "confidence": "medium",
+      "source": "Drawing"
+    },
+    {
+      "attribute": "manufacturer",
+      "suggested_value": "TBD",
+      "confidence": "unsupported"
+    }
+  ],
+  "unresolvable": ["serial_no"],
+  "notes": "Reviewer should confirm tagged schedule row."
+}
+```"""
+
+    parsed = ai_workflow_service.parse_citc_gap_fill(raw)
+
+    assert parsed["suggestions"] == [
+        {
+            "attribute": "airflow",
+            "suggested_value": "300",
+            "unit": "L/s",
+            "confidence": "high",
+            "source": "AHU schedule Rev B",
+            "flag": "Matches schematic.",
+        },
+        {
+            "attribute": "manufacturer",
+            "suggested_value": "TBD",
+            "unit": None,
+            "confidence": "low",
+            "source": "",
+            "flag": None,
+        },
+    ]
+    assert parsed["unresolvable"] == ["serial_no"]
+    assert parsed["notes"] == "Reviewer should confirm tagged schedule row."
+
+
+def test_parse_citc_gap_fill_bad_json_returns_parse_error_shape():
+    assert ai_workflow_service.parse_citc_gap_fill("not json") == {
+        "suggestions": [],
+        "unresolvable": [],
+        "notes": "Parse error",
+    }
+
+
+def test_parse_itp_draft_keeps_upgrades_only_and_valid_custom_items():
+    raw = json.dumps(
+        {
+            "hold_point_overrides": [
+                {
+                    "equipment_tag": "ahu-01",
+                    "checkpoint_label": "Witness TAB result",
+                    "current": "W",
+                    "recommended": "H",
+                    "reason": "Recent revision changed airflow.",
+                },
+                {
+                    "equipment_tag": "AHU-02",
+                    "checkpoint_label": "Review shop drawing",
+                    "current": "H",
+                    "recommended": "W",
+                    "reason": "Downgrade should be ignored.",
+                },
+                {
+                    "equipment_tag": "AHU-03",
+                    "checkpoint_label": "Same hold point",
+                    "current": "R",
+                    "recommended": "R",
+                    "reason": "No upgrade.",
+                },
+            ],
+            "custom_items": [
+                {
+                    "equipment_tag": "FCU-01",
+                    "label": "Record final measured airflow",
+                    "category": "performance",
+                    "checkpoint_type": "measure",
+                    "recommended_hold_point": "W",
+                    "source": "Compare summary",
+                    "notes": "Airflow was unclear in the revision compare.",
+                },
+                {
+                    "equipment_tag": "FCU-02",
+                    "label": "Missing category",
+                    "category": "general",
+                    "source": "Defect list",
+                },
+                {
+                    "equipment_tag": "FCU-03",
+                    "category": "safety",
+                    "source": "Defect list",
+                },
+            ],
+            "notes": "Human review required.",
+        }
+    )
+
+    parsed = ai_workflow_service.parse_itp_draft(raw)
+
+    assert parsed["hold_point_overrides"] == [
+        {
+            "equipment_tag": "AHU-01",
+            "checkpoint_label": "Witness TAB result",
+            "current": "W",
+            "recommended": "H",
+            "reason": "Recent revision changed airflow.",
+        }
+    ]
+    assert parsed["custom_items"] == [
+        {
+            "equipment_tag": "FCU-01",
+            "label": "Record final measured airflow",
+            "category": "performance",
+            "checkpoint_type": "measure",
+            "recommended_hold_point": "W",
+            "source": "Compare summary",
+            "notes": "Airflow was unclear in the revision compare.",
+        }
+    ]
+    assert parsed["notes"] == "Human review required."
+
+
+def test_parse_itp_draft_bad_json_returns_parse_error_shape():
+    assert ai_workflow_service.parse_itp_draft("not json") == {
+        "hold_point_overrides": [],
+        "custom_items": [],
+        "notes": "Parse error",
+    }

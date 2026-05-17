@@ -7,21 +7,38 @@ sets manual_override=True. Supersede: two-step confirm dialog.
 
 from __future__ import annotations
 
+import base64
 import re
+from collections import Counter
 from collections.abc import Callable, Mapping
 from html import escape
+from pathlib import Path
 from typing import Any
 
+import pandas as pd
 import streamlit as st
 
 from src import config
 from src.domain.enums import ActionPriority, DocStatus
 from src.domain.errors import AppError
-from src.domain.models import DocumentFilters, DocumentPatch
-from src.infrastructure.fmt import fmt_datetime_au
+from src.domain.models import (
+    DocumentFilters,
+    DocumentPatch,
+    DocumentPlaceholderCreate,
+    DocumentPlaceholderRead,
+    DocumentSeriesCreate,
+    DocumentSeriesRead,
+    StagedUpload,
+)
+from src.infrastructure import excel_tools
 from src.services import ai_workflow_service, project_knowledge_service, register_service
 from src.ui import _ai
-from src.ui._components import status_badge
+from src.ui._components import (
+    get_page_filters,
+    navigate_with_prefill,
+    set_page_filters,
+    status_badge,
+)
 
 _STATUS_BADGE_KIND = {
     DocStatus.DRAFT: "muted",
@@ -34,24 +51,85 @@ _STATUS_BADGE_KIND = {
 _PRIORITY_OPTIONS = [p.value for p in ActionPriority]
 _PRIORITY_FILTERS = ["(any)", "Unranked", *_PRIORITY_OPTIONS]
 _DRAWING_REF_RE = re.compile(r"\b[A-Z]{1,4}-\d{2,5}\b")
+_FLOW_VALUE_RE = re.compile(
+    r"\b(\d{1,3}(?:,\d{3})*(?:\.\d+)?)\s*(L/S|LPS|M3/S|M³/S|CFM)\b",
+    re.IGNORECASE,
+)
+
+
+def _load_library(project_id: str) -> tuple[list[DocumentSeriesRead], list[DocumentPlaceholderRead]]:
+    register_service.ensure_default_series(
+        project_id, actor=config.settings.default_actor
+    )
+    return (
+        register_service.list_series(project_id),
+        register_service.list_placeholders(project_id),
+    )
+
+
+def _series_label(
+    series_id: str | None,
+    series_map: Mapping[str, DocumentSeriesRead],
+) -> str:
+    if not series_id or series_id not in series_map:
+        return "Unfiled"
+    row = series_map[series_id]
+    if row.parent_series_id and row.parent_series_id in series_map:
+        return f"{series_map[row.parent_series_id].name} / {row.name}"
+    return row.name
+
+
+def _placeholder_label(
+    placeholder_id: str | None,
+    placeholder_map: Mapping[str, DocumentPlaceholderRead],
+) -> str:
+    if not placeholder_id or placeholder_id not in placeholder_map:
+        return "Auto slot"
+    return placeholder_map[placeholder_id].title
+
+
+def _display_revision(revision: str | None) -> str:
+    if not revision:
+        return ""
+    match = re.fullmatch(r"Rev(?:ision)?\s*([A-Z0-9]{1,3})", revision, re.IGNORECASE)
+    return match.group(1).upper() if match else revision
+
+
+def _storage_revision(revision: str | None) -> str | None:
+    clean = (revision or "").strip()
+    if not clean:
+        return None
+    if clean.upper().startswith("REV"):
+        return clean
+    return f"Rev{clean.upper()}"
 
 
 def _render_page_header() -> None:
     st.markdown(
         """
         <section class="ds-page-head">
-            <div>
-                <div class="ds-page-kicker">Document control</div>
-                <h1>Document Register</h1>
-                <div class="ds-page-copy">
-                    Upload, classify, inspect, and govern HVAC project documents
-                    from one compact register. Human review stays in control;
-                    local AI only drafts analysis and handoff text.
+            <div class="ds-page-head-body">
+                <div class="ds-page-icon">
+                    <svg viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg">
+                        <path d="M6 4h9l4 4v12a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1Z"/>
+                        <path d="M15 4v4h4"/>
+                        <path d="M9 12h6M9 15h4"/>
+                        <rect x="3" y="7" width="7" height="9" rx="1" opacity="0.45"/>
+                    </svg>
+                </div>
+                <div>
+                    <div class="ds-page-kicker">Document control</div>
+                    <h1>Document Register</h1>
+                    <div class="ds-page-copy">
+                        Organise documents into series and live placeholders, keep
+                        superseded revisions mirrored out of the in-use library, and
+                        index equipment evidence from every extractable upload.
+                    </div>
                 </div>
             </div>
             <aside class="ds-page-meta">
                 <div class="ds-doc-meta-label">Workflow</div>
-                <div class="ds-doc-meta-value">Upload → Review → Analyse → Supersede</div>
+                <div class="ds-doc-meta-value">Series → Slot → Current rev → Superseded</div>
             </aside>
         </section>
         """,
@@ -67,7 +145,11 @@ def _require_project() -> str | None:
     return pid
 
 
-def _render_upload(project_id: str) -> None:
+def _render_upload(
+    project_id: str,
+    series: list[DocumentSeriesRead],
+    placeholders: list[DocumentPlaceholderRead],
+) -> None:
     st.markdown(
         """
         <div class="ds-register-title-row">
@@ -78,31 +160,378 @@ def _render_upload(project_id: str) -> None:
         unsafe_allow_html=True,
     )
     with st.expander("Register documents", expanded=False):
+        series_options = ["__AUTO__"] + [s.series_id for s in series]
+        series_map = {s.series_id: s for s in series}
+        placeholder_map = {p.placeholder_id: p for p in placeholders}
+        target_series = st.selectbox(
+            "Target series",
+            options=series_options,
+            format_func=lambda k: "Auto classify from filename" if k == "__AUTO__" else _series_label(k, series_map),
+            key="register_upload_series",
+        )
+        compatible_placeholders = [
+            p
+            for p in placeholders
+            if target_series == "__AUTO__" or p.series_id == target_series
+        ]
+        placeholder_options = ["__AUTO__"] + [p.placeholder_id for p in compatible_placeholders]
+        target_placeholder = st.selectbox(
+            "Target placeholder",
+            options=placeholder_options,
+            format_func=lambda k: "Auto create or match by family" if k == "__AUTO__" else _placeholder_label(k, placeholder_map),
+            key="register_upload_placeholder",
+        )
         files = st.file_uploader(
             "Choose one or more files",
             accept_multiple_files=True,
             key="register_uploader",
         )
-        if st.button("Upload", type="primary", key="register_upload_btn"):
+        staged_key = f"register_staged_uploads_{project_id}"
+        if st.button("Preview upload", type="primary", key="register_upload_preview_btn"):
             if not files:
                 st.warning("Select at least one file before uploading.")
                 return
-            payload = [(f.name, f.getvalue()) for f in files]
+            staged_uploads = []
             try:
-                reads = register_service.upload_documents(
-                    project_id, payload, actor=config.settings.default_actor
-                )
+                for uploaded in files:
+                    staged = register_service.analyze_upload(
+                        project_id,
+                        uploaded.name,
+                        uploaded.getvalue(),
+                    )
+                    if target_series != "__AUTO__":
+                        staged = staged.model_copy(update={"matched_series_id": target_series})
+                    if target_placeholder != "__AUTO__":
+                        staged = staged.model_copy(
+                            update={"matched_placeholder_id": target_placeholder}
+                        )
+                    staged_uploads.append(staged)
             except AppError as exc:
                 st.error(exc.message)
                 return
             except Exception as exc:  # noqa: BLE001
                 st.error(f"Unexpected error: {exc}")
                 return
-            st.success(f"Registered {len(reads)} document(s).")
+            st.session_state[staged_key] = staged_uploads
+            st.success(
+                f"Preview ready for {len(staged_uploads)} document(s). "
+                "Review detected fields before committing."
+            )
+
+        staged_uploads: list[StagedUpload] = st.session_state.get(staged_key, [])
+        if not staged_uploads:
+            return
+
+        st.markdown("#### Preview & confirm upload")
+        edited_uploads: list[StagedUpload] = []
+        status_options = [status.value for status in DocStatus]
+        for idx, staged in enumerate(staged_uploads):
+            with st.container(border=True):
+                st.markdown(f"**{escape(staged.filename)}**")
+                col_a, col_b, col_c = st.columns(3)
+                title = col_a.text_input(
+                    "Title",
+                    value=staged.detected_title or "",
+                    key=f"reg_stage_title_{idx}",
+                )
+                revision = col_b.text_input(
+                    "Revision",
+                    value=staged.detected_revision or "",
+                    key=f"reg_stage_rev_{idx}",
+                )
+                status = col_c.selectbox(
+                    "Status",
+                    status_options,
+                    index=(
+                        status_options.index(staged.detected_status)
+                        if staged.detected_status in status_options
+                        else status_options.index(DocStatus.DRAFT.value)
+                    ),
+                    key=f"reg_stage_status_{idx}",
+                )
+
+                col_d, col_e, col_f = st.columns(3)
+                discipline = col_d.text_input(
+                    "Discipline",
+                    value=staged.detected_discipline or "",
+                    key=f"reg_stage_disc_{idx}",
+                )
+                level = col_e.text_input(
+                    "Level",
+                    value=staged.detected_level or "",
+                    key=f"reg_stage_level_{idx}",
+                )
+                series_pick = col_f.selectbox(
+                    "Series",
+                    ["__NONE__", *[s.series_id for s in series]],
+                    index=(
+                        [s.series_id for s in series].index(staged.matched_series_id) + 1
+                        if staged.matched_series_id in {s.series_id for s in series}
+                        else 0
+                    ),
+                    format_func=lambda k: "None" if k == "__NONE__" else _series_label(k, series_map),
+                    key=f"reg_stage_series_{idx}",
+                )
+
+                compatible = [
+                    p for p in placeholders if series_pick == "__NONE__" or p.series_id == series_pick
+                ]
+                placeholder_ids = [p.placeholder_id for p in compatible]
+                placeholder_pick = st.selectbox(
+                    "Placeholder",
+                    ["__NONE__", *placeholder_ids],
+                    index=(
+                        placeholder_ids.index(staged.matched_placeholder_id) + 1
+                        if staged.matched_placeholder_id in placeholder_ids
+                        else 0
+                    ),
+                    format_func=lambda k: "None" if k == "__NONE__" else _placeholder_label(k, placeholder_map),
+                    key=f"reg_stage_placeholder_{idx}",
+                )
+                if staged.supersede_filename:
+                    st.warning(
+                        "This upload will supersede current document "
+                        f"`{staged.supersede_filename}`."
+                    )
+                if staged.equipment_facts:
+                    st.caption(
+                        f"Detected {len(staged.equipment_facts)} equipment fact(s) for later review."
+                    )
+                    st.dataframe(
+                        staged.equipment_facts,
+                        use_container_width=True,
+                        hide_index=True,
+                    )
+                edited_uploads.append(
+                    staged.model_copy(
+                        update={
+                            "detected_title": title or None,
+                            "detected_revision": revision or None,
+                            "detected_status": status,
+                            "detected_discipline": discipline or None,
+                            "detected_level": level or None,
+                            "matched_series_id": None if series_pick == "__NONE__" else series_pick,
+                            "matched_placeholder_id": (
+                                None if placeholder_pick == "__NONE__" else placeholder_pick
+                            ),
+                        }
+                    )
+                )
+
+        col_confirm, col_cancel = st.columns([1, 1])
+        if col_cancel.button("Cancel preview", key="register_upload_preview_cancel"):
+            st.session_state.pop(staged_key, None)
+            st.rerun()
+        if col_confirm.button(
+            "Confirm upload",
+            type="primary",
+            key="register_upload_confirm_btn",
+        ):
+            try:
+                document_ids = [
+                    register_service.commit_staged_upload(
+                        project_id,
+                        staged,
+                        actor=config.settings.default_actor,
+                    )
+                    for staged in edited_uploads
+                ]
+            except AppError as exc:
+                st.error(exc.message)
+                return
+            except Exception as exc:  # noqa: BLE001
+                st.error(f"Unexpected error: {exc}")
+                return
+            st.session_state.pop(staged_key, None)
+            st.success(
+                f"Registered {len(document_ids)} document(s): "
+                + ", ".join(f"`{doc_id}`" for doc_id in document_ids)
+            )
             st.rerun()
 
 
-def _build_filters() -> DocumentFilters:
+def _render_library_manager(
+    project_id: str,
+    series: list[DocumentSeriesRead],
+    placeholders: list[DocumentPlaceholderRead],
+) -> None:
+    series_map = {s.series_id: s for s in series}
+    placeholder_counts: dict[str, int] = {}
+    filled_count = 0
+    for placeholder in placeholders:
+        placeholder_counts[placeholder.series_id] = (
+            placeholder_counts.get(placeholder.series_id, 0) + 1
+        )
+        if placeholder.current_document_id:
+            filled_count += 1
+
+    st.markdown(
+        f"""
+        <div class="ds-register-title-row">
+            <h3>Document library</h3>
+            <span class="ds-motion-note">{len(series)} series · {len(placeholders)} placeholders · {filled_count} live docs</span>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+    rows = [
+        {
+            "Series": _series_label(s.series_id, series_map),
+            "Code": s.code,
+            "Preset": "Yes" if s.is_preset else "No",
+            "Placeholders": placeholder_counts.get(s.series_id, 0),
+        }
+        for s in series
+    ]
+    col_tree, col_create = st.columns([1.25, 1])
+    with col_tree:
+        st.dataframe(rows, use_container_width=True, hide_index=True)
+    with col_create:
+        with st.expander("Create series / placeholder", expanded=False):
+            parent_options = ["__ROOT__"] + [s.series_id for s in series]
+            parent = st.selectbox(
+                "Parent series",
+                parent_options,
+                format_func=lambda k: "Top level" if k == "__ROOT__" else _series_label(k, series_map),
+                key="reg_new_series_parent",
+            )
+            new_series = st.text_input(
+                "New series name", placeholder="e.g. Fan Coil Units", key="reg_new_series_name"
+            )
+            new_code = st.text_input(
+                "Code", placeholder="Optional, e.g. FCU", key="reg_new_series_code"
+            )
+            if st.button("Create series", key="reg_new_series_btn"):
+                try:
+                    register_service.create_series(
+                        project_id,
+                        DocumentSeriesCreate(
+                            name=new_series,
+                            code=new_code or None,
+                            parent_series_id=None if parent == "__ROOT__" else parent,
+                        ),
+                        actor=config.settings.default_actor,
+                    )
+                except AppError as exc:
+                    st.error(exc.message)
+                else:
+                    st.success("Series created.")
+                    st.rerun()
+
+            target_series = st.selectbox(
+                "Placeholder series",
+                [s.series_id for s in series],
+                format_func=lambda k: _series_label(k, series_map),
+                key="reg_new_placeholder_series",
+            )
+            placeholder_title = st.text_input(
+                "Placeholder title",
+                placeholder="e.g. AHU schedule",
+                key="reg_new_placeholder_title",
+            )
+            placeholder_family = st.text_input(
+                "Family ID",
+                placeholder="Optional, auto-matched during upload",
+                key="reg_new_placeholder_family",
+            )
+            if st.button("Create placeholder", key="reg_new_placeholder_btn"):
+                try:
+                    register_service.create_placeholder(
+                        project_id,
+                        DocumentPlaceholderCreate(
+                            series_id=target_series,
+                            title=placeholder_title,
+                            family_id=placeholder_family or None,
+                        ),
+                        actor=config.settings.default_actor,
+                    )
+                except AppError as exc:
+                    st.error(exc.message)
+                else:
+                    st.success("Placeholder created.")
+                    st.rerun()
+
+        with st.expander("Trash series", expanded=False):
+            if not series:
+                st.caption("No series available.")
+            else:
+                trash_pick = st.selectbox(
+                    "Series to trash",
+                    [s.series_id for s in series],
+                    format_func=lambda k: _series_label(k, series_map),
+                    key="reg_trash_series_pick",
+                )
+                st.warning(
+                    "This marks the series, child series, placeholders, and "
+                    "documents as no longer live. Managed files are kept for audit."
+                )
+                intent_key = f"trash_series_intent_{trash_pick}"
+                if st.session_state.get(intent_key):
+                    if st.button(
+                        "Confirm trash series",
+                        type="primary",
+                        key="reg_trash_series_confirm",
+                    ):
+                        try:
+                            register_service.trash_series(
+                                project_id,
+                                trash_pick,
+                                actor=config.settings.default_actor,
+                            )
+                        except AppError as exc:
+                            st.error(exc.message)
+                        else:
+                            st.success("Series moved out of the live library.")
+                            st.session_state[intent_key] = False
+                            st.rerun()
+                elif st.button("Trash selected series", key="reg_trash_series_btn"):
+                    st.session_state[intent_key] = True
+                    st.rerun()
+
+        with st.expander("Trash placeholder", expanded=False):
+            if not placeholders:
+                st.caption("No placeholders available.")
+            else:
+                placeholder_options = [p.placeholder_id for p in placeholders]
+                placeholder_map = {p.placeholder_id: p for p in placeholders}
+                trash_ph_pick = st.selectbox(
+                    "Placeholder to trash",
+                    placeholder_options,
+                    format_func=lambda k: f"{placeholder_map[k].title} ({_series_label(placeholder_map[k].series_id, series_map)})",
+                    key="reg_trash_placeholder_pick",
+                )
+                st.warning(
+                    "This marks the placeholder as no longer live and clears the "
+                    "current document link. Linked documents are kept as unfiled."
+                )
+                ph_intent_key = f"trash_ph_intent_{trash_ph_pick}"
+                if st.session_state.get(ph_intent_key):
+                    if st.button(
+                        "Confirm trash placeholder",
+                        type="primary",
+                        key="reg_trash_ph_confirm",
+                    ):
+                        try:
+                            register_service.trash_placeholder(
+                                project_id,
+                                trash_ph_pick,
+                                actor=config.settings.default_actor,
+                            )
+                        except AppError as exc:
+                            st.error(exc.message)
+                        else:
+                            st.success("Placeholder moved out of the live library.")
+                            st.session_state[ph_intent_key] = False
+                            st.rerun()
+                elif st.button("Trash selected placeholder", key="reg_trash_ph_btn"):
+                    st.session_state[ph_intent_key] = True
+                    st.rerun()
+
+
+def _build_filters(
+    series: list[DocumentSeriesRead],
+    placeholders: list[DocumentPlaceholderRead],
+) -> DocumentFilters:
     st.markdown(
         """
         <div class="ds-register-title-row">
@@ -112,39 +541,237 @@ def _build_filters() -> DocumentFilters:
         """,
         unsafe_allow_html=True,
     )
-    col_status, col_disc, col_priority, col_search = st.columns([1, 1, 1, 2])
+    series_map = {s.series_id: s for s in series}
+    placeholder_map = {p.placeholder_id: p for p in placeholders}
+    saved = get_page_filters("register")
+    defaults = {
+        "reg_status_filter": saved.get("status", "(any)"),
+        "reg_discipline_filter": saved.get("discipline", ""),
+        "reg_f_ai_priority": saved.get("ai_priority", "(any)"),
+        "reg_series_filter": saved.get("series_id", "(any)"),
+        "reg_search_box": saved.get("search", ""),
+        "reg_f_placeholder": saved.get("placeholder_id", "(any)"),
+    }
+    for key, value in defaults.items():
+        if key not in st.session_state:
+            st.session_state[key] = value
+    col_status, col_disc, col_priority, col_series, col_search = st.columns(
+        [1, 1, 1, 1.2, 2]
+    )
     status_opts = ["(any)"] + [s.value for s in DocStatus]
-    status_pick = col_status.selectbox("Status", status_opts, key="reg_f_status")
+    status_pick = col_status.selectbox("Status", status_opts, key="reg_status_filter")
     discipline = col_disc.text_input(
-        "Discipline", placeholder="e.g. HVAC", key="reg_f_disc"
+        "Discipline", placeholder="e.g. HVAC", key="reg_discipline_filter"
     )
     priority_pick = col_priority.selectbox(
         "AI priority", _PRIORITY_FILTERS, key="reg_f_ai_priority"
     )
+    series_pick = col_series.selectbox(
+        "Series",
+        ["(any)"] + [s.series_id for s in series],
+        format_func=lambda k: "(any)" if k == "(any)" else _series_label(k, series_map),
+        key="reg_series_filter",
+    )
     search = col_search.text_input(
-        "Search title / filename", key="reg_f_search"
+        "Search title / filename", key="reg_search_box"
+    )
+    placeholder_pick = st.selectbox(
+        "Placeholder",
+        ["(any)"] + [p.placeholder_id for p in placeholders],
+        format_func=lambda k: "(any)" if k == "(any)" else _placeholder_label(k, placeholder_map),
+        key="reg_f_placeholder",
     )
     ai_priority = None
     if priority_pick == "Unranked":
         ai_priority = "__UNRANKED__"
     elif priority_pick != "(any)":
         ai_priority = priority_pick
+    set_page_filters(
+        "register",
+        {
+            "status": status_pick,
+            "discipline": discipline,
+            "ai_priority": priority_pick,
+            "series_id": series_pick,
+            "placeholder_id": placeholder_pick,
+            "search": search,
+        },
+    )
     return DocumentFilters(
         status=DocStatus(status_pick) if status_pick != "(any)" else None,
         discipline=discipline or None,
+        series_id=None if series_pick == "(any)" else series_pick,
+        placeholder_id=None if placeholder_pick == "(any)" else placeholder_pick,
         search=search or None,
         ai_priority=ai_priority,
         limit=200,
     )
 
 
-def _render_register_table(project_id: str, filters: DocumentFilters) -> None:
+def _render_grouped_register(
+    docs: list,
+    series_map: Mapping[str, DocumentSeriesRead],
+    placeholder_map: Mapping[str, DocumentPlaceholderRead],
+    selected_id: str,
+    eq_count_map: Mapping[str, int] | None = None,
+) -> str:
+    """Return an HTML string for the grouped register view (Series → Slot → Doc rows)."""
+    from collections import defaultdict
+
+    _STATUS_CSS = {
+        DocStatus.DRAFT: ("ds-reg-status--draft", "DRAFT"),
+        DocStatus.FOR_REVIEW: ("ds-reg-status--for-review", "FOR REVIEW"),
+        DocStatus.ISSUED: ("ds-reg-status--issued", "ISSUED"),
+        DocStatus.FOR_CONSTRUCTION: ("ds-reg-status--for-construction", "IFC"),
+        DocStatus.SUPERSEDED: ("ds-reg-status--superseded", "SUPERSEDED"),
+        DocStatus.VOID: ("ds-reg-status--void", "VOID"),
+    }
+    _SLOT_FADE = {
+        DocStatus.SUPERSEDED: "ds-reg-slot--superseded",
+        DocStatus.VOID: "ds-reg-slot--void",
+    }
+    _PRIORITY_DOT = {
+        "Critical": "#ef4444",
+        "High": "#f97316",
+        "Medium": "#f59e0b",
+        "Low": "#22c55e",
+    }
+    _SERIES_ICONS = {
+        "Architectural": "🏛",
+        "Structural": "🔩",
+        "Mechanical": "⚙️",
+        "Electrical": "⚡",
+        "Civil": "🗺",
+        "Fire": "🔥",
+        "Hydraulic": "💧",
+        "Hydraulics": "💧",
+        "Commissioning": "✅",
+    }
+
+    def _slot_html(doc) -> str:
+        rev = _display_revision(doc.current_rev) or "—"
+        status_css, status_label = _STATUS_CSS.get(doc.status, ("", doc.status.value))
+        fade_cls = _SLOT_FADE.get(doc.status, "")
+        sel_cls = "ds-reg-slot--selected" if doc.document_id == selected_id else ""
+        ph_label = escape(_placeholder_label(doc.placeholder_id, placeholder_map))
+        fam = escape(doc.family_id or doc.title or doc.filename)
+        fname = escape(doc.filename)
+        disc = escape(doc.discipline or "")
+        lvl = escape(doc.level or "")
+        priority = doc.ai_priority or ""
+        dot_color = _PRIORITY_DOT.get(priority, "#4b5563")
+        eq_count = (eq_count_map or {}).get(doc.document_id, 0)
+
+        tags_html = ""
+        if disc:
+            tags_html += f'<span class="ds-reg-tag">{disc}</span>'
+        if lvl:
+            tags_html += f'<span class="ds-reg-tag">{lvl}</span>'
+        if eq_count:
+            tags_html += f'<span class="ds-reg-tag">{eq_count} equip.</span>'
+        if tags_html:
+            tags_html = f'<div class="ds-reg-slot-tags">{tags_html}</div>'
+
+        return f"""
+<div class="ds-reg-slot {fade_cls} {sel_cls}" data-doc-id="{escape(doc.document_id)}">
+  <div class="ds-reg-slot-main">
+    <div class="ds-reg-slot-placeholder">{ph_label}</div>
+    <div class="ds-reg-slot-family" title="{fam}">{fam}</div>
+    <div class="ds-reg-slot-filename">{fname}</div>
+    {tags_html}
+  </div>
+  <div class="ds-reg-slot-meta">
+    <span class="ds-reg-priority-dot" title="{escape(priority or 'Unranked')}"
+          style="background:{dot_color}"></span>
+    <span class="ds-reg-rev">{escape(rev)}</span>
+    <span class="ds-reg-status {status_css}">{status_label}</span>
+  </div>
+</div>"""
+
+    # Group: parent_series_label → child_series_label → [docs]
+    # child_series_label == "__TOP__" means doc belongs directly to the parent series
+    top_groups: dict[str, dict[str, list]] = defaultdict(lambda: defaultdict(list))
+    unfiled: list = []
+
+    for doc in docs:
+        label = _series_label(doc.series_id, series_map)
+        if label == "Unfiled":
+            unfiled.append(doc)
+        elif " / " in label:
+            parent, child = label.split(" / ", 1)
+            top_groups[parent][child].append(doc)
+        else:
+            top_groups[label]["__TOP__"].append(doc)
+
+    html_parts: list[str] = ['<div class="ds-reg-view">']
+
+    def _series_block(series_name: str, sub_groups: dict[str, list]) -> None:
+        icon = _SERIES_ICONS.get(series_name, "📁")
+        count = sum(len(v) for v in sub_groups.values())
+        html_parts.append(f"""
+<div class="ds-reg-series">
+  <div class="ds-reg-series-header">
+    <span class="ds-reg-series-name">{icon}&nbsp;&nbsp;{escape(series_name)}</span>
+    <span class="ds-reg-series-count">{count} doc{"s" if count != 1 else ""}</span>
+  </div>""")
+
+        # Direct-children (no sub-series) first
+        for doc in sub_groups.get("__TOP__", []):
+            html_parts.append(_slot_html(doc))
+
+        # Sub-series groups
+        for child_name, child_docs in sub_groups.items():
+            if child_name == "__TOP__":
+                continue
+            html_parts.append(f"""
+  <div class="ds-reg-subseries-header">
+    <span class="ds-reg-subseries-name">{escape(child_name)}</span>
+    <span class="ds-reg-series-count">{len(child_docs)}</span>
+  </div>""")
+            for doc in child_docs:
+                html_parts.append(_slot_html(doc))
+
+        html_parts.append("</div>")  # close ds-reg-series
+
+    for series_name, sub_groups in top_groups.items():
+        _series_block(series_name, sub_groups)
+
+    if unfiled:
+        _series_block("Unfiled", {"__TOP__": unfiled})
+
+    html_parts.append("</div>")
+    return "".join(html_parts)
+
+
+def _render_register_table(
+    project_id: str,
+    filters: DocumentFilters,
+    series: list[DocumentSeriesRead],
+    placeholders: list[DocumentPlaceholderRead],
+) -> None:
     try:
         docs = register_service.list_documents(project_id, filters)
     except AppError as exc:
         st.error(exc.message)
         return
 
+    series_map = {s.series_id: s for s in series}
+    placeholder_map = {p.placeholder_id: p for p in placeholders}
+    try:
+        equipment_facts = register_service.search_equipment_documents(project_id)
+    except AppError:
+        equipment_facts = []
+    eq_count_map = Counter(f.document_id for f in equipment_facts)
+    docs_by_placeholder: dict[str, list] = {}
+    for doc in docs:
+        if doc.placeholder_id:
+            docs_by_placeholder.setdefault(doc.placeholder_id, []).append(doc)
+    prev_doc_map: dict[str, str] = {}
+    for siblings in docs_by_placeholder.values():
+        ordered = sorted(siblings, key=lambda item: item.created_at)
+        for idx, doc in enumerate(ordered):
+            if idx > 0:
+                prev_doc_map[doc.document_id] = ordered[idx - 1].document_id
     left_col, right_col = st.columns([1.45, 1])
     if not docs:
         with left_col:
@@ -178,34 +805,14 @@ def _render_register_table(project_id: str, filters: DocumentFilters) -> None:
             )
         return
 
-    rows = [
-        {
-            "Fam": d.family_id or "",
-            "Title": d.title or "",
-            "Rev": d.current_rev or "",
-            "Level": d.level or "",
-            "Disc": d.discipline or "",
-            "Status": d.status.value,
-            "AI priority": d.ai_priority or "Unranked",
-            "Filename": d.filename,
-            "Updated": fmt_datetime_au(d.updated_at),
-            "_id": d.document_id,
-        }
+    label_for = {
+        d.document_id: f"{d.filename} ({_display_revision(d.current_rev) or '—'})"
         for d in docs
-    ]
-    label_for = {d.document_id: f"{d.filename} ({d.current_rev or '—'})" for d in docs}
+    }
     picked = st.session_state.get("reg_selected_doc")
     if picked not in label_for:
         picked = docs[0].document_id
         st.session_state["reg_selected_doc"] = picked
-
-    with left_col:
-        st.dataframe(
-            rows,
-            use_container_width=True,
-            hide_index=True,
-            column_config={"_id": None},
-        )
 
     with right_col:
         picked = st.selectbox(
@@ -215,14 +822,45 @@ def _render_register_table(project_id: str, filters: DocumentFilters) -> None:
             key="reg_selected_doc",
         )
         chosen = next(d for d in docs if d.document_id == picked)
-        _render_detail_panel(project_id, chosen, docs)
+        _render_detail_panel(
+            project_id,
+            chosen,
+            docs,
+            series,
+            placeholders,
+            prev_doc_map.get(chosen.document_id),
+            eq_count_map.get(chosen.document_id, 0),
+        )
+
+    with left_col:
+        st.markdown(
+            _render_grouped_register(
+                docs,
+                series_map,
+                placeholder_map,
+                picked,
+                eq_count_map,
+            ),
+            unsafe_allow_html=True,
+        )
+        _render_file_viewer(chosen, f"det_{chosen.document_id}")
 
 
-def _render_detail_panel(project_id: str, doc, all_docs) -> None:
+def _render_detail_panel(
+    project_id: str,
+    doc,
+    all_docs,
+    series: list[DocumentSeriesRead],
+    placeholders: list[DocumentPlaceholderRead],
+    prev_doc_id: str | None = None,
+    equipment_count: int = 0,
+) -> None:
     detail_key = f"det_{doc.document_id}"
+    series_map = {s.series_id: s for s in series}
+    placeholder_map = {p.placeholder_id: p for p in placeholders}
     filename = escape(doc.filename)
     title = escape(doc.title or "Untitled document")
-    rev = escape(doc.current_rev or "—")
+    rev = escape(_display_revision(doc.current_rev) or "—")
     status = escape(doc.status.value)
     priority = escape(doc.ai_priority or "Unranked")
     stored_path = escape(doc.stored_path)
@@ -236,7 +874,6 @@ def _render_detail_panel(project_id: str, doc, all_docs) -> None:
                 </div>
                 <span class="ds-badge" style="background:#EAF1F7;color:#1E466D">Rev {rev}</span>
             </div>
-            <div class="ds-doc-preview"></div>
             <div class="ds-doc-meta-grid">
                 <div class="ds-doc-meta">
                     <div class="ds-doc-meta-label">Status</div>
@@ -254,6 +891,14 @@ def _render_detail_panel(project_id: str, doc, all_docs) -> None:
                     <div class="ds-doc-meta-label">Level</div>
                     <div class="ds-doc-meta-value">{escape(doc.level or "—")}</div>
                 </div>
+                <div class="ds-doc-meta">
+                    <div class="ds-doc-meta-label">Series</div>
+                    <div class="ds-doc-meta-value">{escape(_series_label(doc.series_id, series_map))}</div>
+                </div>
+                <div class="ds-doc-meta">
+                    <div class="ds-doc-meta-label">Placeholder</div>
+                    <div class="ds-doc-meta-value">{escape(_placeholder_label(doc.placeholder_id, placeholder_map))}</div>
+                </div>
             </div>
             <div class="ds-doc-meta">
                 <div class="ds-doc-meta-label">Stored path</div>
@@ -264,7 +909,20 @@ def _render_detail_panel(project_id: str, doc, all_docs) -> None:
         unsafe_allow_html=True,
     )
     status_badge(doc.status.value, _STATUS_BADGE_KIND.get(doc.status, "info"))
+    if equipment_count:
+        status_badge(f"{equipment_count} equip.", "info")
     st.caption(f"Manual override: {'Yes' if doc.manual_override else 'No'}")
+    if prev_doc_id:
+        if st.button(
+            "Compare to previous revision",
+            key=f"cmp_prev_{doc.document_id}",
+            use_container_width=True,
+        ):
+            navigate_with_prefill(
+                "Revision Compare",
+                "cmp_prefill",
+                {"left_document_id": prev_doc_id, "right_document_id": doc.document_id},
+            )
 
     with st.expander("Metadata / override", expanded=False):
         title = st.text_input("Title", value=doc.title or "", key=f"{detail_key}_title")
@@ -273,7 +931,7 @@ def _render_detail_panel(project_id: str, doc, all_docs) -> None:
         )
         rev = st.text_input(
             "Revision",
-            value=doc.current_rev or "",
+            value=_display_revision(doc.current_rev),
             key=f"{detail_key}_rev",
             max_chars=6,
         )
@@ -287,14 +945,45 @@ def _render_detail_panel(project_id: str, doc, all_docs) -> None:
         discipline = st.text_input(
             "Discipline", value=doc.discipline or "", key=f"{detail_key}_disc"
         )
+        series_options = [""] + [s.series_id for s in series]
+        series_index = (
+            series_options.index(doc.series_id) if doc.series_id in series_options else 0
+        )
+        series_pick = st.selectbox(
+            "Series",
+            options=series_options,
+            index=series_index,
+            format_func=lambda k: "Unfiled" if not k else _series_label(k, series_map),
+            key=f"{detail_key}_series",
+        )
+        compatible_placeholders = [
+            p
+            for p in placeholders
+            if not series_pick or p.series_id == series_pick
+        ]
+        placeholder_options = [""] + [p.placeholder_id for p in compatible_placeholders]
+        placeholder_index = (
+            placeholder_options.index(doc.placeholder_id)
+            if doc.placeholder_id in placeholder_options
+            else 0
+        )
+        placeholder_pick = st.selectbox(
+            "Placeholder",
+            options=placeholder_options,
+            index=placeholder_index,
+            format_func=lambda k: "Auto slot" if not k else _placeholder_label(k, placeholder_map),
+            key=f"{detail_key}_placeholder",
+        )
         if st.button("💾 Save changes", type="primary", key=f"{detail_key}_save"):
             patch = DocumentPatch(
                 title=title or None,
                 family_id=family_id or None,
-                revision=rev or None,
+                revision=_storage_revision(rev),
                 status=DocStatus(status_pick),
                 level=level or None,
                 discipline=discipline or None,
+                series_id=series_pick or None,
+                placeholder_id=placeholder_pick or None,
             )
             try:
                 register_service.patch_document(
@@ -316,7 +1005,10 @@ def _render_detail_panel(project_id: str, doc, all_docs) -> None:
         if not siblings:
             st.caption("No other documents in this family.")
         else:
-            target_map = {d.document_id: f"{d.filename} ({d.current_rev or '—'})" for d in siblings}
+            target_map = {
+                d.document_id: f"{d.filename} ({_display_revision(d.current_rev) or '—'})"
+                for d in siblings
+            }
             target = st.selectbox(
                 "Document being superseded by this one",
                 options=list(target_map.keys()),
@@ -352,7 +1044,327 @@ def _render_detail_panel(project_id: str, doc, all_docs) -> None:
                     st.session_state[intent_key] = True
                     st.rerun()
 
+    with st.expander("Trash document", expanded=False):
+        st.warning(
+            "This marks the document as Void, clears it from the live placeholder "
+            "if it is current, and removes its equipment search facts. The file "
+            "copy is kept on disk for traceability."
+        )
+        intent_key = f"trash_doc_intent_{doc.document_id}"
+        if st.session_state.get(intent_key):
+            if st.button(
+                "Confirm trash document",
+                type="primary",
+                key=f"{detail_key}_trash_confirm",
+            ):
+                try:
+                    register_service.trash_document(
+                        project_id,
+                        doc.document_id,
+                        actor=config.settings.default_actor,
+                    )
+                except AppError as exc:
+                    st.error(exc.message)
+                else:
+                    st.success("Document marked Void.")
+                    st.session_state[intent_key] = False
+                    st.rerun()
+        elif st.button("Trash this document", key=f"{detail_key}_trash_btn"):
+            st.session_state[intent_key] = True
+            st.rerun()
+
+    _render_equipment_in_file(project_id, doc)
     _render_document_analysis_panel(project_id, doc)
+
+
+def _render_file_viewer(doc, detail_key: str) -> None:
+    path = Path(doc.stored_path)
+    suffix = path.suffix.lower()
+    st.markdown(
+        """
+        <div class="ds-register-title-row" style="margin-top:.8rem">
+            <h3>File viewer</h3>
+            <span class="ds-badge" style="background:#EAF1F7;color:#1E466D">
+                Read-only
+            </span>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+    if not path.exists() or not path.is_file():
+        st.warning("The registered file is not available on disk.")
+        return
+
+    with st.container(border=True):
+        name_col, size_col = st.columns([2, 1])
+        name_col.caption(path.name)
+        size_col.caption(f"{path.stat().st_size / 1024:.1f} KB")
+        if suffix == ".pdf":
+            _render_pdf_viewer(path)
+        elif suffix in {".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp"}:
+            st.image(str(path), use_container_width=True)
+        elif suffix in {".csv", ".tsv"}:
+            _render_delimited_viewer(path, suffix)
+        elif suffix in {".xlsx", ".xls"}:
+            _render_excel_viewer(path, detail_key)
+        elif suffix in {".txt", ".md", ".log", ".json", ".xml", ".html", ".htm", ".docx"}:
+            _render_text_viewer(path)
+        else:
+            st.info(
+                "Preview is not available for this file type. The file is still "
+                "registered and stored safely."
+            )
+
+
+@st.cache_data(show_spinner=False)
+def _encode_pdf_cached(path_str: str, _mtime_ns: int, _size: int) -> str | None:
+    """Read and base64-encode a PDF, cached by path identity (mtime + size as cache-busters)."""
+    try:
+        return base64.b64encode(Path(path_str).read_bytes()).decode("ascii")
+    except OSError:
+        return None
+
+
+def _render_pdf_viewer(path: Path) -> None:
+    try:
+        st_info = path.stat()
+        encoded = _encode_pdf_cached(str(path), st_info.st_mtime_ns, st_info.st_size)
+    except OSError as exc:
+        st.error(f"Could not read PDF: {exc}")
+        return
+    if encoded is None:
+        st.error("Could not read PDF.")
+        return
+    st.markdown(
+        f"""
+        <iframe
+            src="data:application/pdf;base64,{encoded}#toolbar=1&navpanes=0"
+            style="width:100%;height:620px;border:1px solid #D8E0EA;border-radius:8px;background:#F8FAFC;"
+            title="PDF preview"
+        ></iframe>
+        """,
+        unsafe_allow_html=True,
+    )
+
+
+def _render_delimited_viewer(path: Path, suffix: str) -> None:
+    try:
+        separator = "\t" if suffix == ".tsv" else ","
+        df = pd.read_csv(path, sep=separator, nrows=300)
+    except Exception as exc:  # noqa: BLE001
+        st.error(f"Could not preview this table: {exc}")
+        return
+    st.dataframe(df, use_container_width=True, hide_index=True)
+    st.caption("Showing the first 300 rows.")
+
+
+def _render_excel_viewer(path: Path, detail_key: str) -> None:
+    try:
+        sheets, default_sheet, _ = excel_tools.read_excel_preview(path, nrows=1)
+    except Exception as exc:  # noqa: BLE001
+        st.error(f"Could not preview this spreadsheet: {exc}")
+        return
+    sheet = st.selectbox(
+        "Sheet",
+        sheets,
+        index=sheets.index(default_sheet) if default_sheet in sheets else 0,
+        key=f"{detail_key}_viewer_sheet",
+    )
+    try:
+        _, _, df = excel_tools.read_excel_preview(path, sheet_name=sheet, nrows=300)
+    except Exception as exc:  # noqa: BLE001
+        st.error(f"Could not read sheet {sheet!r}: {exc}")
+        return
+    if df.empty:
+        st.info(
+            "This sheet opened, but no visible rows were found in the preview."
+        )
+        return
+    st.dataframe(df, use_container_width=True, hide_index=True)
+    st.caption("Showing the first 300 rows.")
+
+
+def _render_text_viewer(path: Path) -> None:
+    text = project_knowledge_service.extract_document_text(path)
+    if not text:
+        st.info("No readable text was found in this file.")
+        return
+    st.text_area(
+        "Preview text",
+        value=text[:20_000],
+        height=360,
+        disabled=True,
+    )
+    if len(text) > 20_000:
+        st.caption("Preview is truncated to the first 20,000 characters.")
+
+
+def _render_equipment_in_file(project_id: str, doc) -> None:
+    st.markdown(
+        """
+        <div class="ds-register-title-row" style="margin-top:.8rem">
+            <h3>Equipment in file</h3>
+            <span class="ds-badge" style="background:#EAF1F7;color:#1E466D">
+                Auto-indexed
+            </span>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+    try:
+        facts = register_service.list_equipment_facts_for_document(
+            project_id, doc.document_id
+        )
+    except AppError as exc:
+        st.error(exc.message)
+        return
+    if not facts:
+        st.caption(
+            "No equipment facts indexed yet. Upload text-extractable PDFs, "
+            "DOCX, CSV, TXT, or run the indexer again to populate this panel."
+        )
+        if st.button(
+            "Re-index equipment facts",
+            key=f"equipment_facts_refresh_empty_{doc.document_id}",
+            use_container_width=True,
+        ):
+            try:
+                register_service.refresh_equipment_facts_for_document(
+                    project_id,
+                    doc.document_id,
+                    actor=config.settings.default_actor,
+                )
+            except AppError as exc:
+                st.error(exc.message)
+            else:
+                st.success("Equipment facts refreshed.")
+                st.rerun()
+        return
+    editor_rows = _equipment_editor_rows(doc, facts)
+    equipment_count = len(editor_rows)
+    conflict_count = len(
+        [row for row in editor_rows if row.get("Attribute") not in {"mentioned", ""}]
+    )
+    st.markdown(
+        f"""
+        <div class="ds-equip-summary" style="grid-template-columns: repeat(3, minmax(0, 1fr));">
+            <div class="ds-equip-stat"><span>Equipment tags</span><strong>{equipment_count}</strong><em>found in file</em></div>
+            <div class="ds-equip-stat"><span>Flow values</span><strong>{conflict_count}</strong><em>ready for search</em></div>
+            <div class="ds-equip-stat"><span>QA mode</span><strong>Edit</strong><em>save reviewed rows</em></div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+    edited = st.data_editor(
+        editor_rows,
+        use_container_width=True,
+        hide_index=True,
+        num_rows="dynamic",
+        key=f"equipment_facts_editor_{doc.document_id}",
+        column_config={
+            "Keep": st.column_config.CheckboxColumn("Keep", help="Untick to remove on save."),
+            "Attribute": st.column_config.SelectboxColumn(
+                "Attribute",
+                options=["airflow", "water_flow", "mentioned"],
+            ),
+            "Evidence": st.column_config.TextColumn("Evidence", width="large"),
+        },
+    )
+    refresh_col, save_col = st.columns([1, 2])
+    if refresh_col.button(
+        "Re-index from file",
+        key=f"equipment_facts_refresh_{doc.document_id}",
+        use_container_width=True,
+    ):
+        try:
+            register_service.refresh_equipment_facts_for_document(
+                project_id,
+                doc.document_id,
+                actor=config.settings.default_actor,
+            )
+        except AppError as exc:
+            st.error(exc.message)
+        else:
+            st.success("Equipment facts refreshed from the file.")
+            st.rerun()
+    if save_col.button(
+        "Save reviewed equipment facts",
+        type="primary",
+        key=f"equipment_facts_save_{doc.document_id}",
+        use_container_width=True,
+    ):
+        payload = [
+            {
+                "equipment_tag": row.get("Tag"),
+                "equipment_type": row.get("Type"),
+                "attribute": row.get("Attribute"),
+                "value": row.get("Value"),
+                "unit": row.get("Unit"),
+                "evidence": row.get("Evidence"),
+            }
+            for row in edited
+            if row.get("Keep", True)
+        ]
+        try:
+            register_service.save_equipment_facts_for_document(
+                project_id,
+                doc.document_id,
+                payload,
+                actor=config.settings.default_actor,
+            )
+        except AppError as exc:
+            st.error(exc.message)
+        else:
+            st.success("Reviewed equipment facts saved.")
+            st.rerun()
+
+
+def _equipment_editor_rows(doc, facts) -> list[dict[str, Any]]:
+    grouped: dict[str, list[Any]] = {}
+    for fact in facts:
+        grouped.setdefault(fact.equipment_tag, []).append(fact)
+    rows = []
+    for tag, tag_facts in sorted(grouped.items()):
+        flow_facts = [f for f in tag_facts if f.attribute != "mentioned"]
+        selected = max(
+            flow_facts or tag_facts,
+            key=lambda fact: (fact.attribute != "mentioned", fact.confidence),
+        )
+        value = selected.value
+        unit = selected.unit or ""
+        attribute = selected.attribute
+        if attribute == "mentioned" and selected.evidence:
+            derived = _flow_from_evidence(selected.evidence)
+            if derived:
+                value, unit = derived
+                attribute = _flow_attribute_for_document(doc)
+        rows.append(
+            {
+                "Keep": True,
+                "Tag": tag,
+                "Type": selected.equipment_type or "",
+                "Attribute": attribute,
+                "Value": "" if value == "present" else value,
+                "Unit": unit,
+                "Evidence": selected.evidence or "",
+            }
+        )
+    return rows
+
+
+def _flow_from_evidence(evidence: str) -> tuple[str, str] | None:
+    match = _FLOW_VALUE_RE.search(evidence)
+    if not match:
+        return None
+    unit = match.group(2).upper().replace("LPS", "L/S")
+    return (match.group(1).replace(",", ""), unit)
+
+
+def _flow_attribute_for_document(doc) -> str:
+    text = f"{doc.filename} {doc.title or ''}".lower()
+    if any(term in text for term in ("chilled water", "chw", "heating water", "hhw", "water schematic")):
+        return "water_flow"
+    return "airflow"
 
 
 def _render_document_analysis_panel(project_id: str, doc) -> None:
@@ -662,7 +1674,16 @@ def render() -> None:
     project_id = _require_project()
     if not project_id:
         return
+    prefill = st.session_state.pop("register_prefill", {}) or {}
+    if prefill.get("document_id"):
+        st.session_state["reg_selected_doc"] = prefill["document_id"]
+    try:
+        series, placeholders = _load_library(project_id)
+    except AppError as exc:
+        st.error(exc.message)
+        return
+    _render_library_manager(project_id, series, placeholders)
     with st.container(border=True):
-        _render_upload(project_id)
-        filters = _build_filters()
-    _render_register_table(project_id, filters)
+        _render_upload(project_id, series, placeholders)
+        filters = _build_filters(series, placeholders)
+    _render_register_table(project_id, filters, series, placeholders)

@@ -1,0 +1,2 @@
+{"asctime": "2026-05-08 11:52:12,977", "levelname": "INFO", "name": "src.services.project_service", "correlation_id": "0a1ed336d1b5", "message": "project_create", "taskName": null, "project_id": "proj_JDUUQAOYCJCVREKGPPAAH4DULY"}
+{"asctime": "2026-05-08 11:52:12,993", "levelname": "INFO", "name": "src.services.procurement_service", "correlation_id": "eb9ea9d06fa9", "message": "procurement_plan", "taskName": null, "project_id": "proj_JDUUQAOYCJCVREKGPPAAH4DULY", "plan_id": "proc_MYSGH2QG7RAHNM6MJCUNW44KEM", "item_count": 1, "event_count": 1, "negative_window_count": 1}

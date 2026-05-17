@@ -246,3 +246,86 @@ def chat(
         )
     log.info("local_ai_chat", extra={"model": selected_model})
     return LocalAiResponse(model=selected_model, content=content, raw=response)
+
+
+def chat_stream(
+    messages: list[dict[str, str]],
+    *,
+    model: str | None = None,
+    temperature: float = 0.2,
+    num_ctx: int = 16384,
+) -> Any:
+    """Stream a chat response from local Ollama.
+
+    Yields text chunks as Ollama produces them. Raises LocalAiUnavailableError
+    on connection failures or Ollama absence — callers should wrap in try/except
+    and fall back to a "Local AI unavailable" message.
+
+    Only supports local Ollama (config.settings.ai_backend == "ollama").
+    For Gemini or Anthropic, fall back to blocking chat() instead.
+    """
+    from typing import Iterator  # noqa: PLC0415
+
+    if config.settings.ai_backend != "ollama":
+        raise LocalAiUnavailableError(
+            "Streaming is only supported for local Ollama. "
+            "Use blocking chat() for Gemini/Anthropic backends.",
+            {"backend": config.settings.ai_backend},
+        )
+    if not config.settings.local_ai_enabled:
+        raise LocalAiUnavailableError(
+            "Local AI is disabled. Set LOCAL_AI_ENABLED=true to use it.",
+            {"model": config.settings.local_ai_model},
+        )
+    if not messages:
+        raise ValidationError("At least one message is required.", {"field": "messages"})
+
+    configured = model or config.settings.local_ai_model
+    status = check_status()
+    selected_model = status.model if status.available else configured
+    payload = {
+        "model": selected_model,
+        "messages": messages,
+        "stream": True,
+        "options": {"temperature": temperature, "num_ctx": num_ctx},
+    }
+    timeout_s = config.settings.local_ai_timeout_seconds
+    url = urljoin(_base_url(), "/api/chat".lstrip("/"))
+    req = Request(
+        url,
+        data=json.dumps(payload).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        response = urlopen(req, timeout=timeout_s)  # noqa: S310
+    except HTTPError as exc:
+        detail = exc.read().decode("utf-8", errors="replace")
+        raise LocalAiUnavailableError(
+            f"Ollama returned HTTP {exc.code}.",
+            {"url": url, "detail": detail},
+        ) from exc
+    except (TimeoutError, URLError, OSError) as exc:
+        raise LocalAiUnavailableError(
+            "Local AI is not reachable. Start Ollama and pull the configured model.",
+            {"url": url, "model": selected_model},
+        ) from exc
+
+    def _stream_lines() -> Iterator[str]:
+        try:
+            for line in response:
+                if not line:
+                    continue
+                try:
+                    chunk = json.loads(line.decode("utf-8"))
+                except json.JSONDecodeError:
+                    continue
+                text = chunk.get("message", {}).get("content", "")
+                if text:
+                    yield text
+                if chunk.get("done"):
+                    break
+        finally:
+            response.close()
+
+    return _stream_lines()

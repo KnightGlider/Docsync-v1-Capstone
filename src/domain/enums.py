@@ -116,5 +116,8 @@ class EventType(StrEnum):
     WEEKLY_CHECKIN_SAVE = "weekly_checkin_save"
     EQUIPMENT_CONFLICT_SCAN = "equipment_conflict_scan"
     EQUIPMENT_CANONICAL_SET = "equipment_canonical_set"
+    CITC_SHEETS_GENERATE = "citc_sheets_generate"
+    ITP_GENERATE = "itp_generate"
     AI_ASSIST = "ai_assist"
     ROLLBACK = "rollback"
+    STATUS_REPORT_EXPORT = "status_report_export"

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, timedelta
 from html import escape
 
 import pandas as pd
@@ -15,7 +15,13 @@ from src.domain.models import RfiCreate, RfiPatch
 from src.infrastructure.fmt import fmt_date_au
 from src.services import ai_workflow_service, rfi_service
 from src.ui import _ai
-from src.ui._components import confirm_dialog, status_badge
+from src.ui._components import (
+    confirm_dialog,
+    get_page_filters,
+    set_page_filters,
+    status_badge,
+)
+from src.ui._pickers import equipment_tag_picker, person_picker
 
 _STATUS_KIND = {
     RfiStatus.OPEN.value: "warning",
@@ -36,20 +42,29 @@ def _require_project() -> str | None:
 def _render_page_header() -> None:
     st.markdown(
         """
-        <div class="ds-page-head">
-          <div>
-            <div class="ds-page-kicker">RFIs</div>
-            <h1>Query control board</h1>
-            <div class="ds-page-copy">
-              Raise, triage, and close RFIs with due-date pressure, linked
-              equipment or drawing context, and a draft-only AI query assistant.
+        <section class="ds-page-head">
+          <div class="ds-page-head-body">
+            <div class="ds-page-icon">
+                <svg viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg">
+                    <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2Z"/>
+                    <path d="M12 8v1M12 12v4" stroke-width="2" stroke-linecap="round"/>
+                    <circle cx="12" cy="7.5" r=".8" fill="currentColor" stroke="none" opacity="0.7"/>
+                </svg>
+            </div>
+            <div style="flex: 1; min-width: 0;">
+              <div class="ds-page-kicker">RFIs</div>
+              <h1>Query control board</h1>
+              <div class="ds-page-copy">
+                Raise, triage, and close RFIs with due-date pressure, linked
+                equipment or drawing context, and a draft-only AI query assistant.
+              </div>
             </div>
           </div>
-          <div class="ds-page-meta">
+          <aside class="ds-page-meta">
             <strong>Human-owned register</strong><br/>
             AI drafts text only; status changes and close actions stay explicit.
-          </div>
-        </div>
+          </aside>
+        </section>
         """,
         unsafe_allow_html=True,
     )
@@ -112,19 +127,21 @@ def _fmt_raw_date(raw: str | None) -> str:
 
 def _create_form(project_id: str) -> None:
     prefill = st.session_state.get("rfi_create_prefill") or {}
-    with st.expander("Create RFI", expanded=bool(prefill)):
-        _render_panel_title(
-            "New RFI workspace",
-            "Draft the query, review source context, then create the row manually.",
+    _render_panel_title(
+        "New RFI workspace",
+        "Draft the query, review source context, then create the row manually.",
+    )
+    if prefill:
+        st.info(
+            "Draft fields were copied from another workflow. Review and edit "
+            "before creating the RFI.",
         )
+        if st.button("Clear RFI draft fields", key="rfi_prefill_clear"):
+            st.session_state.pop("rfi_create_prefill", None)
+            st.rerun()
+    with st.expander("AI draft helper", expanded=False):
         if prefill:
-            st.info(
-                "Draft fields were copied from document analysis. Review and "
-                "edit before creating the RFI.",
-            )
-            if st.button("Clear RFI draft fields", key="rfi_prefill_clear"):
-                st.session_state.pop("rfi_create_prefill", None)
-                st.rerun()
+            st.caption("Prefilled fields stay editable below; AI output is not saved.")
         _ai.render_ai_draft(
             project_id=project_id,
             task=ai_workflow_service.AiWorkflowTask.RFI_DRAFT,
@@ -140,79 +157,96 @@ def _create_form(project_id: str) -> None:
                 "numbers or saves the row itself."
             ),
         )
-        with st.form("rfi_create_form", clear_on_submit=False):
-            col_a, col_b = st.columns([1, 2])
-            number = col_a.text_input("Number (optional)", placeholder="RFI-001")
-            title = col_b.text_input("Title *", value=prefill.get("title", ""))
+    with st.form("rfi_create_form", clear_on_submit=False):
+        col_a, col_b = st.columns([1, 2])
+        number = col_a.text_input("Number (optional)", placeholder="RFI-001")
+        title = col_b.text_input(
+            "Title *",
+            value=prefill.get("title") or prefill.get("subject", ""),
+        )
 
-            col_c, col_d, col_e = st.columns(3)
-            raised_date = col_c.date_input(
-                "Raised date", value=date.today(), format="DD/MM/YYYY"
+        col_c, col_d, col_e = st.columns(3)
+        raised_date = col_c.date_input(
+            "Raised date", value=date.today(), format="DD/MM/YYYY"
+        )
+        has_due = col_d.checkbox("Set response due date", value=True)
+        response_due_date = (
+            col_d.date_input(
+                "Response due date", value=date.today(), format="DD/MM/YYYY"
             )
-            has_due = col_d.checkbox("Set response due date", value=True)
-            response_due_date = (
-                col_d.date_input(
-                    "Response due date", value=date.today(), format="DD/MM/YYYY"
-                )
-                if has_due
-                else None
-            )
-            raised_by = col_e.text_input("Raised by (optional)")
-
-            col_f, col_g = st.columns(2)
-            related_drawing_id = col_f.text_input(
-                "Related drawing id (optional)",
-                value=prefill.get("related_drawing_id", ""),
-                placeholder="doc_...",
-            )
-            related_equipment_tag = col_g.text_input(
-                "Related equipment tag (optional)",
-                placeholder="AHU-L03-01",
-            )
-            query_text = st.text_area(
-                "Query text (optional)",
-                value=prefill.get("query_text", ""),
-                height=120,
-            )
-            submitted = st.form_submit_button("Create RFI", type="primary")
-
-        if not submitted:
-            return
-        try:
-            rfi_id = rfi_service.create(
+            if has_due
+            else None
+        )
+        with col_e:
+            raised_by = person_picker(
                 project_id,
-                RfiCreate(
-                    number=number or None,
-                    title=title,
-                    raised_date=raised_date,
-                    raised_by=raised_by or None,
-                    query_text=query_text or None,
-                    related_drawing_id=related_drawing_id or None,
-                    related_equipment_tag=related_equipment_tag or None,
-                    response_due_date=response_due_date,
-                ),
-                actor=config.settings.default_actor,
+                key="rfi_raised_by_picker",
+                label="Raised by (optional)",
+                value=prefill.get("raised_by", ""),
             )
-        except AppError as exc:
-            st.error(exc.message)
-            return
-        st.success(f"Created RFI `{rfi_id}`.")
-        st.session_state.pop("rfi_create_prefill", None)
-        st.rerun()
+
+        col_f, col_g = st.columns(2)
+        related_drawing_id = col_f.text_input(
+            "Related drawing id (optional)",
+            value=prefill.get("related_drawing_id", ""),
+            placeholder="doc_...",
+        )
+        with col_g:
+            related_equipment_tag = equipment_tag_picker(
+                project_id,
+                key="rfi_equip_tag_picker",
+                label="Related equipment tag (optional)",
+                value=prefill.get("related_equipment_tag", ""),
+            )
+        query_text = st.text_area(
+            "Query text (optional)",
+            value=prefill.get("query_text") or prefill.get("description", ""),
+            height=120,
+        )
+        submitted = st.form_submit_button("Create RFI", type="primary")
+
+    if not submitted:
+        return
+    try:
+        rfi_id = rfi_service.create(
+            project_id,
+            RfiCreate(
+                number=number or None,
+                title=title,
+                raised_date=raised_date,
+                raised_by=raised_by or None,
+                query_text=query_text or None,
+                related_drawing_id=related_drawing_id or None,
+                related_equipment_tag=related_equipment_tag or None,
+                response_due_date=response_due_date,
+            ),
+            actor=config.settings.default_actor,
+        )
+    except AppError as exc:
+        st.error(exc.message)
+        return
+    st.success(f"Created RFI `{rfi_id}`.")
+    st.session_state.pop("rfi_create_prefill", None)
+    st.rerun()
 
 
 def _rows_to_df(rows: list[dict]) -> pd.DataFrame:
     if not rows:
         return pd.DataFrame()
+    today = date.today()
     out = []
     for row in rows:
         related = row.get("related_equipment_tag") or row.get("related_drawing_id")
+        raised_obj = _date_from_iso(row.get("raised_date"))
+        is_closed = row["status"] == RfiStatus.CLOSED.value
+        days_open = (today - raised_obj).days if raised_obj and not is_closed else None
         out.append(
             {
                 "#": row.get("number") or row["rfi_id"],
                 "Title": row["title"],
                 "Raised": _fmt_raw_date(row.get("raised_date")),
                 "Due": _fmt_raw_date(row.get("response_due_date")),
+                "Days open": days_open if days_open is not None else "—",
                 "Related": related or "",
                 "Status": row["status"],
                 "Flag": "OVERDUE" if row.get("is_overdue") else "",
@@ -270,11 +304,13 @@ def _render_close_panel(project_id: str, row: dict, key_scope: str) -> None:
         format="DD/MM/YYYY",
         key=f"rfi_closed_date_{key_scope}_{row['rfi_id']}",
     )
-    closed_by = col_b.text_input(
-        "Closed by",
-        value=config.settings.default_actor,
-        key=f"rfi_closed_by_{key_scope}_{row['rfi_id']}",
-    )
+    with col_b:
+        closed_by = person_picker(
+            project_id,
+            key=f"rfi_closed_by_{key_scope}_{row['rfi_id']}",
+            label="Closed by",
+            value=config.settings.default_actor,
+        )
     key_prefix = f"rfi_close_{key_scope}_{row['rfi_id']}"
     if confirm_dialog(
         "Close RFI",
@@ -298,6 +334,32 @@ def _render_close_panel(project_id: str, row: dict, key_scope: str) -> None:
         st.session_state[f"{key_prefix}_intent"] = False
         st.success("RFI closed.")
         st.rerun()
+
+
+def _render_email_draft(row: dict) -> None:
+    if row["status"] == RfiStatus.CLOSED.value:
+        return
+    if st.button("Draft email", key=f"rfi_email_{row['rfi_id']}"):
+        due = _fmt_raw_date(row.get("response_due_date")) or "as soon as possible"
+        body = (
+            f"Subject: RFI - {row['title']}\n\n"
+            "Dear Engineer,\n\n"
+            "We raise the following RFI for your response:\n\n"
+            f"{row.get('query_text') or row['title']}\n\n"
+            f"Please respond by {due}.\n\n"
+            "Regards,\n[Your name]"
+        )
+        st.session_state[f"rfi_email_draft_{row['rfi_id']}"] = body
+        st.rerun()
+
+    draft = st.session_state.get(f"rfi_email_draft_{row['rfi_id']}")
+    if draft:
+        st.text_area(
+            "Email draft (copy manually)",
+            value=draft,
+            height=200,
+            key=f"rfi_email_ta_{row['rfi_id']}",
+        )
 
 
 def _render_detail(project_id: str, rows: list[dict], key: str) -> None:
@@ -328,6 +390,7 @@ def _render_detail(project_id: str, rows: list[dict], key: str) -> None:
             st.caption(f"Equipment tag: `{row['related_equipment_tag']}`")
         if row.get("related_drawing_id"):
             st.caption(f"Drawing id: `{row['related_drawing_id']}`")
+        _render_email_draft(row)
         _render_status_update(project_id, row, key)
         _render_close_panel(project_id, row, key)
 
@@ -354,11 +417,26 @@ def _render_tab(project_id: str, rows: list[dict], key: str) -> None:
 
 
 def render() -> None:
-    st.header("RFIs")
     _render_page_header()
     project_id = _require_project()
     if not project_id:
         return
+
+    prefill = st.session_state.pop("rfis_prefill", {}) or {}
+    saved_filters = get_page_filters("rfis")
+    if prefill.get("status_filter"):
+        saved_filters = {**saved_filters, "status_filter": prefill["status_filter"]}
+        set_page_filters("rfis", saved_filters)
+    create_prefill = {
+        key: value
+        for key, value in prefill.items()
+        if key in {"subject", "description", "trade", "title", "query_text"}
+    }
+    if create_prefill:
+        st.session_state["rfi_create_prefill"] = {
+            **st.session_state.get("rfi_create_prefill", {}),
+            **create_prefill,
+        }
 
     with st.container(border=True):
         _create_form(project_id)
@@ -374,10 +452,34 @@ def render() -> None:
     closed_rows = [r for r in all_rows if r["status"] == RfiStatus.CLOSED.value]
     _render_summary(all_rows, open_rows, overdue_rows, closed_rows)
 
-    tab_open, tab_overdue, tab_closed = st.tabs(["Open", "Overdue", "Closed"])
-    with tab_open:
-        _render_tab(project_id, open_rows, "open")
-    with tab_overdue:
-        _render_tab(project_id, overdue_rows, "overdue")
-    with tab_closed:
-        _render_tab(project_id, closed_rows, "closed")
+    saved = get_page_filters("rfis")
+    options = ["All", "Open", "Overdue", "This Week"]
+    default = saved.get("status_filter", "Open")
+    if default not in options:
+        default = "Open"
+    status_filter = st.radio(
+        "Filter",
+        options,
+        index=options.index(default),
+        horizontal=True,
+        key="rfis_status_chip",
+    )
+    set_page_filters("rfis", {"status_filter": status_filter})
+
+    today = date.today()
+    if status_filter == "All":
+        visible_rows = all_rows
+    elif status_filter == "Open":
+        visible_rows = open_rows
+    elif status_filter == "Overdue":
+        visible_rows = overdue_rows
+    else:
+        week_end = today + timedelta(days=7)
+        visible_rows = [
+            row
+            for row in open_rows
+            if (due := _date_from_iso(row.get("response_due_date")))
+            and today <= due <= week_end
+        ]
+
+    _render_tab(project_id, visible_rows, status_filter.lower().replace(" ", "_"))

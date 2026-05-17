@@ -79,12 +79,19 @@ def _plan_photo_copy(
 
 
 def _patch_fields(patch: DefectPatch, existing: dict[str, Any]) -> dict[str, Any]:
+    """Build the update dict from explicitly-set fields.
+
+    Uses Pydantic ``model_fields_set`` so an explicit ``None`` clears a
+    nullable field (e.g. resolution_notes), while omitting a field leaves
+    the existing value unchanged. Mirrors the pattern used in action_service.
+    """
     fields: dict[str, Any] = {}
-    if patch.status is not None:
+    set_fields = patch.model_fields_set
+    if "status" in set_fields and patch.status is not None:
         fields["status"] = patch.status
-    if patch.closed_date is not None:
-        fields["closed_date"] = patch.closed_date.isoformat()
-    if patch.resolution_notes is not None:
+    if "closed_date" in set_fields:
+        fields["closed_date"] = patch.closed_date.isoformat() if patch.closed_date else None
+    if "resolution_notes" in set_fields:
         fields["resolution_notes"] = _clean_optional(patch.resolution_notes)
 
     if not fields:
@@ -176,6 +183,27 @@ def create(
     # Transaction committed — copy the photo into the managed tree atomically.
     if copy_plan is not None:
         copy_file_atomic(copy_plan[0], copy_plan[1])
+
+    # Auto-sync to timeline when a close date is set (fire-and-forget)
+    if req.target_close_date:
+        try:
+            from src.services import timeline_service as _tl_svc
+            _tl_svc.sync_defect_to_timeline(
+                project_id,
+                defect_id=defect_id,
+                description=req.description.strip(),
+                severity=req.severity,
+                raised_date=req.raised_date.isoformat(),
+                target_close_date=req.target_close_date.isoformat(),
+                location=req.location,
+                equipment_tag=req.equipment_tag,
+                actor=actor,
+            )
+        except Exception:
+            log.warning(
+                "defect_timeline_sync_failed",
+                extra={"defect_id": defect_id, "project_id": project_id},
+            )
 
     log.info(
         "defect_create",

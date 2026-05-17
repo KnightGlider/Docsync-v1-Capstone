@@ -1,0 +1,14 @@
+{"asctime": "2026-05-08 12:06:49,715", "levelname": "INFO", "name": "src.services.local_ai_service", "correlation_id": null, "message": "local_ai_chat", "taskName": null, "model": "gemma3:4b"}
+{"asctime": "2026-05-08 12:06:53,373", "levelname": "INFO", "name": "src.services.local_ai_service", "correlation_id": null, "message": "local_ai_chat", "taskName": null, "model": "gemma3:4b"}
+{"asctime": "2026-05-08 12:06:59,884", "levelname": "INFO", "name": "src.services.local_ai_service", "correlation_id": null, "message": "local_ai_chat", "taskName": null, "model": "gemma3:4b"}
+{"asctime": "2026-05-08 12:07:04,905", "levelname": "INFO", "name": "src.services.local_ai_service", "correlation_id": null, "message": "local_ai_chat", "taskName": null, "model": "gemma3:4b"}
+{"asctime": "2026-05-08 12:07:13,907", "levelname": "INFO", "name": "src.services.local_ai_service", "correlation_id": null, "message": "local_ai_chat", "taskName": null, "model": "gemma3:4b"}
+{"asctime": "2026-05-08 12:07:20,587", "levelname": "INFO", "name": "src.services.local_ai_service", "correlation_id": null, "message": "local_ai_chat", "taskName": null, "model": "gemma3:4b"}
+{"asctime": "2026-05-08 12:07:24,861", "levelname": "INFO", "name": "src.services.local_ai_service", "correlation_id": null, "message": "local_ai_chat", "taskName": null, "model": "gemma3:4b"}
+{"asctime": "2026-05-08 12:07:31,086", "levelname": "INFO", "name": "src.services.local_ai_service", "correlation_id": null, "message": "local_ai_chat", "taskName": null, "model": "gemma3:4b"}
+{"asctime": "2026-05-08 12:07:37,370", "levelname": "INFO", "name": "src.services.local_ai_service", "correlation_id": null, "message": "local_ai_chat", "taskName": null, "model": "gemma3:4b"}
+{"asctime": "2026-05-08 12:07:42,000", "levelname": "INFO", "name": "src.services.local_ai_service", "correlation_id": null, "message": "local_ai_chat", "taskName": null, "model": "gemma3:4b"}
+{"asctime": "2026-05-08 12:07:48,705", "levelname": "INFO", "name": "src.services.local_ai_service", "correlation_id": null, "message": "local_ai_chat", "taskName": null, "model": "gemma3:4b"}
+{"asctime": "2026-05-08 12:07:53,848", "levelname": "INFO", "name": "src.services.local_ai_service", "correlation_id": null, "message": "local_ai_chat", "taskName": null, "model": "gemma3:4b"}
+{"asctime": "2026-05-08 12:08:00,789", "levelname": "INFO", "name": "src.services.local_ai_service", "correlation_id": null, "message": "local_ai_chat", "taskName": null, "model": "gemma3:4b"}
+{"asctime": "2026-05-08 12:08:07,847", "levelname": "INFO", "name": "src.services.local_ai_service", "correlation_id": null, "message": "local_ai_chat", "taskName": null, "model": "gemma3:4b"}

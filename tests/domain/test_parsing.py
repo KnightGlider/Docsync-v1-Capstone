@@ -31,9 +31,23 @@ def test_rev_short_form_rb_parses():
     assert parsed.revision == "RevB"
 
 
+def test_spaced_revision_parses_and_is_removed_from_family():
+    parsed, _ = parse_filename("L3-HVAC-Plan-Rev B.pdf")
+    assert parsed.revision == "RevB"
+    assert parsed.family_id_suggested == "L3-HVAC-Plan"
+
+
 def test_numeric_revision():
     parsed, _ = parse_filename("L1-HVAC-Plan-Rev01.pdf")
     assert parsed.revision == "Rev01"
+
+
+def test_bracket_revision_after_drawing_number_parses():
+    parsed, _ = parse_filename(
+        "ECJ-ME-11011[L] - CHILLED WATER PIPING SCHEMATIC SHEET 1.pdf"
+    )
+    assert parsed.revision == "RevL"
+    assert "[L]" not in (parsed.family_id_suggested or "")
 
 
 def test_issue_date_token():

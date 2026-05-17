@@ -539,3 +539,62 @@ class TimelineTaskPatch(BaseModel):
 class ChecklistItemCreate(BaseModel):
     label: str = Field(min_length=1, max_length=300)
     sort_order: int = 0
+
+
+# --- Commissioning Sheets (CITC / ITP) --------------------------------------
+
+
+class TagCoverageInfo(BaseModel):
+    tag: str
+    template_used: str        # e.g. "AHU"
+    values_filled: int
+    values_missing: int
+    gap_labels: list[str]     # checkpoint labels where design value not found
+
+
+class CitcSheetResult(BaseModel):
+    docx_path: str
+    tags_covered: list[str]
+    coverage: list[TagCoverageInfo]
+    total_values_filled: int
+    total_values_missing: int
+
+
+class ItpResult(BaseModel):
+    docx_path: str
+    tags_covered: list[str]
+
+
+# --- Smart Upload Preview ---------------------------------------------------
+
+
+class StagedUpload(BaseModel):
+    """Parsed preview of a document before it is committed to the database.
+
+    Populated by ``register_service.analyze_upload()``.
+    Passed (possibly with user edits) to ``register_service.commit_staged_upload()``.
+    """
+
+    # File identity
+    filename: str
+    file_bytes: bytes
+
+    # Detected from filename parser
+    detected_title: str | None = None
+    detected_family: str | None = None
+    detected_series_name: str | None = None
+    detected_placeholder_name: str | None = None
+    detected_revision: str | None = None
+    detected_status: str = "Draft"
+    detected_discipline: str | None = None
+    detected_level: str | None = None
+    detected_area: str | None = None
+
+    # Matched from DB read-only lookups
+    matched_series_id: str | None = None
+    matched_placeholder_id: str | None = None
+    supersede_document_id: str | None = None
+    supersede_filename: str | None = None
+
+    # Extracted equipment facts
+    equipment_facts: list[dict] = Field(default_factory=list)

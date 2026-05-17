@@ -13,6 +13,7 @@ read-only by design.
 from __future__ import annotations
 
 import json
+import re
 from datetime import UTC, date, datetime, timedelta
 from html import escape
 
@@ -70,21 +71,30 @@ _ROLLBACK_TYPES = [EventType.ROLLBACK.value]
 def _render_page_header() -> None:
     st.markdown(
         """
-        <div class="ds-page-head">
-          <div>
-            <div class="ds-page-kicker">Audit Log</div>
-            <h1>Governance event console</h1>
-            <div class="ds-page-copy">
-              Review the immutable timeline of uploads, approvals, exports,
-              rollback-sensitive actions, and local AI assists with reviewer-ready
-              context kept close to the raw JSON payload.
+        <section class="ds-page-head">
+          <div class="ds-page-head-body">
+            <div class="ds-page-icon">
+                <svg viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg">
+                    <path d="M12 2l2.4 5.5h5.6l-4.5 3.5 1.7 5.5L12 13.5l-5.2 3 1.7-5.5L4 7.5h5.6Z"/>
+                    <circle cx="12" cy="13.5" r="1.5" opacity="0.5"/>
+                    <path d="M12 16v5M9 21h6" opacity="0.4"/>
+                </svg>
+            </div>
+            <div style="flex: 1; min-width: 0;">
+              <div class="ds-page-kicker">Audit Log</div>
+              <h1>Governance event console</h1>
+              <div class="ds-page-copy">
+                Review the immutable timeline of uploads, approvals, exports,
+                rollback-sensitive actions, and local AI assists with reviewer-ready
+                context kept close to the raw JSON payload.
+              </div>
             </div>
           </div>
-          <div class="ds-page-meta">
+          <aside class="ds-page-meta">
             <strong>Read-only ledger</strong><br>
             <span>Filters, detail inspection, and draft-only AI timeline notes.</span>
-          </div>
-        </div>
+          </aside>
+        </section>
         """,
         unsafe_allow_html=True,
     )
@@ -147,11 +157,11 @@ def _render_summary(events) -> None:
 def _apply_preset(preset_types: list[str]) -> None:
     """Set the Event type multiselect's session state and rerun.
 
-    Streamlit instantiates the multiselect from `audit_f_types` on the next
+    Streamlit instantiates the multiselect from `audit_event_type_filter` on the next
     rerun, so we mutate the key here and let the page redraw with the
     preset already applied.
     """
-    st.session_state["audit_f_types"] = list(preset_types)
+    st.session_state["audit_event_type_filter"] = list(preset_types)
     st.rerun()
 
 
@@ -191,8 +201,10 @@ def _filters_toolbar() -> dict:
         use_container_width=True,
         help="Reset event-type filter and actor search.",
     ):
-        st.session_state["audit_f_types"] = []
+        st.session_state["audit_event_type_filter"] = []
         st.session_state["audit_f_actor"] = ""
+        st.session_state.pop("audit_date_from", None)
+        st.session_state.pop("audit_date_to", None)
         st.rerun()
 
     col_type, col_actor = st.columns([3, 2])
@@ -201,7 +213,7 @@ def _filters_toolbar() -> dict:
         options=_EVENT_TYPE_OPTIONS,
         default=[],
         placeholder="(all event types)",
-        key="audit_f_types",
+        key="audit_event_type_filter",
     )
     actor = col_actor.text_input(
         "Actor (substring match)", value="", key="audit_f_actor"
@@ -219,10 +231,10 @@ def _filters_toolbar() -> dict:
             "From",
             value=today - timedelta(days=30),
             format="DD/MM/YYYY",
-            key="audit_f_from",
+            key="audit_date_from",
         )
         date_to = col_to.date_input(
-            "To", value=today, format="DD/MM/YYYY", key="audit_f_to"
+            "To", value=today, format="DD/MM/YYYY", key="audit_date_to"
         )
         if date_from > date_to:
             st.error("'From' must be on or before 'To'.")
@@ -247,7 +259,7 @@ def _events_to_df(events) -> pd.DataFrame:
         rows.append(
             {
                 "When": fmt_datetime_au(e.occurred_at),
-                "Event type": e.event_type,
+                "Event type": ("🔴 " if e.event_type in _ROLLBACK_TYPES else "") + e.event_type,
                 "Actor": e.actor,
                 "Summary": _summary_for(e.event_type, e.payload),
                 "Correlation": (e.correlation_id or "")[:12],
@@ -271,13 +283,49 @@ def _ai_context_summary(payload: dict) -> str | None:
     return "Context fed to AI: " + " · ".join(parts)
 
 
+_ISO_TS_RE = re.compile(
+    r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2})?(\.\d+)?(Z|[+-]\d{2}:?\d{2})?$"
+)
+
+
+def _payload_for_display(value):
+    """Recursively format any ISO-8601 timestamp string into AU locale.
+
+    Leaves all other values untouched. JSON-safe (strings stay strings).
+    """
+    if isinstance(value, str) and _ISO_TS_RE.match(value):
+        try:
+            return fmt_datetime_au(value)
+        except Exception:
+            return value
+    if isinstance(value, dict):
+        return {k: _payload_for_display(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_payload_for_display(v) for v in value]
+    return value
+
+
 def render() -> None:
-    st.header("Audit Log")
     _render_page_header()
     project_id = st.session_state.get("sel_project_id")
     if not project_id:
         st.info("Select or create a project first (Home).", icon="📁")
         return
+
+    # Reset filter widget state when the selected project changes — otherwise
+    # a preset like "AI Assists" applied on project A persists into project B
+    # and shows an empty table with no explanation (test report N-01).
+    last_pid = st.session_state.get("audit_last_project_id")
+    if last_pid != project_id:
+        for k in (
+            "audit_event_type_filter",
+            "audit_f_actor",
+            "audit_date_from",
+            "audit_date_to",
+            "audit_f_use_range",
+        ):
+            st.session_state.pop(k, None)
+        st.session_state["audit_last_project_id"] = project_id
 
     with st.container(border=True):
         filters = _filters_toolbar()
@@ -302,6 +350,16 @@ def render() -> None:
     df = _events_to_df(events)
     _render_summary(events)
 
+    # Quick actor filter chips from the loaded event set
+    unique_actors = sorted({e.actor for e in events if e.actor})
+    if unique_actors:
+        st.caption("Quick actor filter:")
+        actor_cols = st.columns(min(len(unique_actors), 6))
+        for i, actor_name in enumerate(unique_actors[:6]):
+            if actor_cols[i].button(actor_name, key=f"audit_actor_chip_{actor_name}", use_container_width=True):
+                st.session_state["audit_f_actor"] = actor_name
+                st.rerun()
+
     with st.container(border=True):
         _render_panel_title(
             "Event table",
@@ -311,6 +369,15 @@ def render() -> None:
             df.drop(columns=["_audit_id"]),
             use_container_width=True,
             hide_index=True,
+        )
+        csv_data = df.drop(columns=["_audit_id"]).to_csv(index=False)
+        st.download_button(
+            "⬇ Export CSV",
+            data=csv_data,
+            file_name="audit_export.csv",
+            mime="text/csv",
+            key="audit_csv_export",
+            use_container_width=False,
         )
 
     ai_col, detail_col = st.columns([1, 1])
@@ -364,16 +431,43 @@ def render() -> None:
                 format_func=lambda k: options[k],
                 key="audit_detail_pick",
             )
-            chosen = next(e for e in events if e.audit_id == selected)
-            with st.expander("Payload (JSON)", expanded=True):
+            chosen = next((e for e in events if e.audit_id == selected), None)
+            if chosen is None:
+                st.info(
+                    "The previously selected event is no longer in the current filter. "
+                    "Select an event above to inspect its payload.",
+                    icon="ℹ️",
+                )
+                return
+            with st.expander("Payload", expanded=True):
+                payload = chosen.payload or {}
+                display_payload = _payload_for_display(payload)
+                before = display_payload.get("before") if isinstance(display_payload.get("before"), dict) else None
+                after = display_payload.get("after") if isinstance(display_payload.get("after"), dict) else None
+
                 if chosen.event_type == EventType.AI_ASSIST.value:
-                    summary = _ai_context_summary(chosen.payload)
+                    summary = _ai_context_summary(payload)
                     if summary:
                         st.info(summary)
-                st.code(
-                    json.dumps(chosen.payload, indent=2, default=str),
-                    language="json",
-                )
+                    st.code(json.dumps(display_payload, indent=2, default=str), language="json")
+                elif before is not None or after is not None:
+                    all_keys = sorted(set(before or {}) | set(after or {}))
+                    diff_rows = [
+                        {
+                            "Field": k,
+                            "Before": str((before or {}).get(k, "—")),
+                            "After": str((after or {}).get(k, "—")),
+                        }
+                        for k in all_keys
+                    ]
+                    st.dataframe(diff_rows, use_container_width=True, hide_index=True)
+                    extra = {k: v for k, v in display_payload.items() if k not in ("before", "after")}
+                    if extra:
+                        with st.expander("Other fields"):
+                            st.code(json.dumps(extra, indent=2, default=str), language="json")
+                else:
+                    st.code(json.dumps(display_payload, indent=2, default=str), language="json")
+
                 st.caption(
                     f"audit_id `{chosen.audit_id}` · "
                     f"correlation `{chosen.correlation_id or '—'}`"

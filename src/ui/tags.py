@@ -38,6 +38,9 @@ from src.services import (
     tag_service,
 )
 from src.ui import _ai
+from src.ui._components import navigate_with_prefill
+from src.ui._drawers import show_tag_360
+from src.ui._pickers import equipment_tag_picker
 
 
 def _render_page_header() -> None:
@@ -208,6 +211,7 @@ def _step_one_import(project_id: str) -> None:
         st.session_state[f"tag_last_result_{project_id}"] = result.model_dump(
             by_alias=True
         )
+        st.session_state["tags_step"] = "review"
         st.session_state.pop(f"tag_registered_sources_{project_id}", None)
         st.session_state["tag_approved_ids"] = {
             s.mapping_id: True for s in result.suggestions
@@ -314,6 +318,7 @@ def _step_one_registered_documents(project_id: str) -> None:
         st.session_state[f"tag_last_result_{project_id}"] = result.model_dump(
             by_alias=True
         )
+        st.session_state["tags_step"] = "review"
         st.session_state[f"tag_registered_sources_{project_id}"] = selected
         st.session_state["tag_approved_ids"] = {
             s.mapping_id: True for s in result.suggestions
@@ -458,6 +463,16 @@ def _render_value_comparison(project_id: str, selected: dict) -> None:
         f for f in all_facts
         if f.document_id in doc_to_source and f.attribute != "mentioned"
     ]
+    focus_tag = equipment_tag_picker(
+        project_id,
+        key="tags_tag_filter",
+        label="Focus equipment tag",
+        allow_freetype=True,
+    )
+    if focus_tag:
+        sel_facts = [
+            f for f in sel_facts if f.equipment_tag.upper() == focus_tag.upper()
+        ]
 
     if not sel_facts:
         st.info(
@@ -586,6 +601,37 @@ def _render_value_comparison(project_id: str, selected: dict) -> None:
     html += ["</tbody></table></div>"]
     st.markdown("".join(html), unsafe_allow_html=True)
 
+    action_tags = sorted(matrix)
+    if action_tags:
+        selected_action_tag = focus_tag if focus_tag in action_tags else action_tags[0]
+        if len(action_tags) > 1:
+            selected_action_tag = st.selectbox(
+                "Tag actions",
+                action_tags,
+                index=action_tags.index(selected_action_tag),
+                key="tags_action_tag",
+            )
+        action_a, action_b = st.columns(2)
+        if action_a.button(
+            "+ RFI re: mismatch",
+            key=f"tags_rfi_{selected_action_tag}",
+            use_container_width=True,
+        ):
+            navigate_with_prefill(
+                "RFIs",
+                "rfi_create_prefill",
+                {
+                    "title": f"Tag mismatch: {selected_action_tag}",
+                    "related_equipment_tag": selected_action_tag,
+                },
+            )
+        if action_b.button(
+            "🔍 360°",
+            key=f"tags_drawer_{selected_action_tag}",
+            use_container_width=True,
+        ):
+            show_tag_360(project_id, selected_action_tag)
+
     # ── Set-canonical form ───────────────────────────────────────────────────
     # Build flat options from matrix
     pair_options = [
@@ -642,6 +688,20 @@ def _render_tag_coverage_table(suggestions: list, raw: dict) -> None:
         f"Suggestions={summary['suggested_mapping_count']}  "
         "· Tags from uploaded files only — use registered documents for value corroboration."
     )
+
+    # Flag tags appearing in multiple sources so reviewers know matches aren't
+    # implicit deduplication (test report O-01).
+    multi_source_count = sum(
+        1 for s in suggestions
+        if sum(1 for v in (s.get("sources_present") or {}).values() if v) >= 2
+    )
+    if multi_source_count > 0:
+        st.info(
+            f"📑 {multi_source_count} tag(s) appear in 2+ sources. They are treated "
+            "as matched when values agree across sources — review for duplication "
+            "if your sources should be mutually exclusive."
+        )
+
     _render_summary_stats(summary)
     approved_state = st.session_state.setdefault("tag_approved_ids", {})
 
@@ -960,24 +1020,8 @@ def _has_snapshot(project_id: str) -> bool:
     return snap_root.exists() and any(p.is_dir() for p in snap_root.iterdir())
 
 
-def render() -> None:
-    _render_page_header()
-    project_id = _require_project()
-    if not project_id:
-        return
-    _try_hydrate_from_db(project_id)  # F-012: surface seeded/prior run on fresh load
-    raw = st.session_state.get(f"tag_last_result_{project_id}")
-    approved_state = st.session_state.get("tag_approved_ids", {})
-    approved_count = sum(1 for on in approved_state.values() if on)
-    _render_stepper(raw, approved_count, _has_snapshot(project_id))
-
-    with st.container(border=True):
-        _step_one_import(project_id)
-
-    raw = st.session_state.get(f"tag_last_result_{project_id}")
-    if not raw:
-        return
-
+def _render_review_panels(project_id: str, raw: dict) -> None:
+    """Render the review, approval, and rollback panels for the latest run."""
     review_col, action_col = st.columns([1.45, 1])
     with review_col:
         review_result = _step_two_review(project_id)
@@ -990,3 +1034,49 @@ def render() -> None:
         )
         _step_three_approve(project_id)
         _step_four_rollback(project_id)
+
+
+def render() -> None:
+    _render_page_header()
+    project_id = _require_project()
+    if not project_id:
+        return
+    _try_hydrate_from_db(project_id)  # F-012: surface seeded/prior run on fresh load
+    raw = st.session_state.get(f"tag_last_result_{project_id}")
+    if raw and raw.get("suggestions"):
+        run_id = raw.get("run_id", "unknown")
+        suggestion_count = len(raw.get("suggestions", []))
+        st.info(
+            f"You have a previous reconcile run ({suggestion_count} suggestions, "
+            f"run ID: `{run_id}`). Jump to the review step without re-uploading?"
+        )
+        if st.button(
+            "▶ Resume latest run",
+            key="tags_resume_btn",
+            type="primary",
+        ):
+            st.session_state["tags_step"] = "review"
+            st.rerun()
+    approved_state = st.session_state.get("tag_approved_ids", {})
+    approved_count = sum(1 for on in approved_state.values() if on)
+    _render_stepper(raw, approved_count, _has_snapshot(project_id))
+
+    if (
+        raw
+        and raw.get("suggestions")
+        and st.session_state.get("tags_step") == "review"
+    ):
+        st.info(
+            "Resumed the latest reconcile run. Review the existing suggestions below."
+        )
+        _render_review_panels(project_id, raw)
+        return
+
+    with st.container(border=True):
+        _step_one_import(project_id)
+
+    raw = st.session_state.get(f"tag_last_result_{project_id}")
+    if not raw:
+        return
+
+    _render_review_panels(project_id, raw)

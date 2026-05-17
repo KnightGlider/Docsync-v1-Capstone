@@ -16,6 +16,12 @@ def apply_migrations(engine: Engine | None = None) -> None:
     engine = engine or get_engine()
     metadata.create_all(engine, checkfirst=True)
     _ensure_document_ai_priority(engine)
+    _ensure_document_library_columns(engine)
+    _ensure_document_series_trash_column(engine)
+    _ensure_document_placeholder_trash_column(engine)
+    _ensure_timeline_tables(engine)
+    _ensure_comm_itp_tables(engine)
+    _ensure_performance_indexes(engine)
 
 
 def _ensure_document_ai_priority(engine: Engine) -> None:
@@ -33,3 +39,208 @@ def _ensure_document_ai_priority(engine: Engine) -> None:
                 "('Low','Medium','High','Critical'))"
             )
         )
+
+
+def _ensure_document_library_columns(engine: Engine) -> None:
+    """Backfill document-library pointers for existing SQLite DBs."""
+    if engine.dialect.name != "sqlite":
+        return
+    columns = {col["name"] for col in inspect(engine).get_columns("documents")}
+    statements = []
+    if "series_id" not in columns:
+        statements.append("ALTER TABLE documents ADD COLUMN series_id TEXT")
+    if "placeholder_id" not in columns:
+        statements.append("ALTER TABLE documents ADD COLUMN placeholder_id TEXT")
+    if not statements:
+        return
+    with engine.begin() as conn:
+        for stmt in statements:
+            conn.execute(text(stmt))
+
+
+def _ensure_document_series_trash_column(engine: Engine) -> None:
+    """Backfill soft-trash support for existing document library series."""
+    if engine.dialect.name != "sqlite":
+        return
+    columns = {col["name"] for col in inspect(engine).get_columns("document_series")}
+    if "trashed_at" in columns:
+        return
+    with engine.begin() as conn:
+        conn.execute(text("ALTER TABLE document_series ADD COLUMN trashed_at TEXT"))
+
+
+def _ensure_document_placeholder_trash_column(engine: Engine) -> None:
+    """Backfill soft-trash support for existing document placeholders."""
+    if engine.dialect.name != "sqlite":
+        return
+    columns = {col["name"] for col in inspect(engine).get_columns("document_placeholders")}
+    if "trashed_at" in columns:
+        return
+    with engine.begin() as conn:
+        conn.execute(text("ALTER TABLE document_placeholders ADD COLUMN trashed_at TEXT"))
+
+
+def _ensure_timeline_tables(engine: Engine) -> None:
+    """Ensure timeline/task/checklist tables exist for databases created before
+    this module shipped. ``metadata.create_all(checkfirst=True)`` already handles
+    new databases; this migration is a belt-and-suspenders guard for edge cases
+    where the schema inspection cache may differ from the live DDL.
+    """
+    if engine.dialect.name != "sqlite":
+        return
+    existing_tables = set(inspect(engine).get_table_names())
+    stmts: list[str] = []
+    if "timelines" not in existing_tables:
+        stmts.append(
+            "CREATE TABLE IF NOT EXISTS timelines ("
+            "timeline_id TEXT PRIMARY KEY, "
+            "project_id TEXT NOT NULL REFERENCES projects(project_id) ON DELETE CASCADE, "
+            "name TEXT NOT NULL, "
+            "description TEXT, "
+            "colour TEXT NOT NULL DEFAULT '#4A90D9', "
+            "created_at TEXT NOT NULL, "
+            "updated_at TEXT NOT NULL)"
+        )
+    if "timeline_tasks" not in existing_tables:
+        stmts.append(
+            "CREATE TABLE IF NOT EXISTS timeline_tasks ("
+            "task_id TEXT PRIMARY KEY, "
+            "timeline_id TEXT NOT NULL REFERENCES timelines(timeline_id) ON DELETE CASCADE, "
+            "project_id TEXT NOT NULL REFERENCES projects(project_id) ON DELETE CASCADE, "
+            "title TEXT NOT NULL, "
+            "description TEXT, "
+            "trade TEXT, "
+            "task_type TEXT NOT NULL DEFAULT 'task' "
+            "CHECK (task_type IN ('task','milestone','delivery','bottleneck')), "
+            "start_date TEXT NOT NULL, "
+            "end_date TEXT NOT NULL, "
+            "status TEXT NOT NULL DEFAULT 'Not Started' "
+            "CHECK (status IN ('Not Started','In Progress','Done','Blocked')), "
+            "priority TEXT NOT NULL DEFAULT 'Medium' "
+            "CHECK (priority IN ('Low','Medium','High','Critical')), "
+            "location TEXT, "
+            "blocking_note TEXT, "
+            "expected_unblock_date TEXT, "
+            "sort_order INTEGER NOT NULL DEFAULT 0, "
+            "created_at TEXT NOT NULL, "
+            "updated_at TEXT NOT NULL)"
+        )
+    if "task_checklist_items" not in existing_tables:
+        stmts.append(
+            "CREATE TABLE IF NOT EXISTS task_checklist_items ("
+            "item_id TEXT PRIMARY KEY, "
+            "task_id TEXT NOT NULL REFERENCES timeline_tasks(task_id) ON DELETE CASCADE, "
+            "label TEXT NOT NULL, "
+            "checked INTEGER NOT NULL DEFAULT 0, "
+            "sort_order INTEGER NOT NULL DEFAULT 0, "
+            "checked_at TEXT, "
+            "created_at TEXT NOT NULL)"
+        )
+    if not stmts:
+        return
+    with engine.begin() as conn:
+        for stmt in stmts:
+            conn.execute(text(stmt))
+
+
+def _ensure_comm_itp_tables(engine: Engine) -> None:
+    """Ensure commissioning ITP template/session tables exist for older DBs."""
+    if engine.dialect.name != "sqlite":
+        return
+    existing = set(inspect(engine).get_table_names())
+    stmts: list[str] = []
+    if "comm_templates" not in existing:
+        stmts.append(
+            "CREATE TABLE IF NOT EXISTS comm_templates ("
+            "template_id TEXT PRIMARY KEY, "
+            "name TEXT NOT NULL, "
+            "equipment_type TEXT, "
+            "description TEXT, "
+            "is_builtin INTEGER NOT NULL DEFAULT 0, "
+            "project_id TEXT, "
+            "created_at TEXT NOT NULL)"
+        )
+    if "comm_template_items" not in existing:
+        stmts.append(
+            "CREATE TABLE IF NOT EXISTS comm_template_items ("
+            "item_id TEXT PRIMARY KEY, "
+            "template_id TEXT NOT NULL REFERENCES comm_templates(template_id) ON DELETE CASCADE, "
+            "sort_order INTEGER NOT NULL DEFAULT 0, "
+            "label TEXT NOT NULL, "
+            "category TEXT NOT NULL DEFAULT 'general', "
+            "required INTEGER NOT NULL DEFAULT 1, "
+            "checkpoint_type TEXT NOT NULL DEFAULT 'pass_fail' "
+            "CHECK (checkpoint_type IN ('pass_fail','measure','comment_only')), "
+            "expected_value TEXT, "
+            "notes TEXT)"
+        )
+    if "comm_sessions" not in existing:
+        stmts.append(
+            "CREATE TABLE IF NOT EXISTS comm_sessions ("
+            "session_id TEXT PRIMARY KEY, "
+            "project_id TEXT NOT NULL REFERENCES projects(project_id) ON DELETE CASCADE, "
+            "template_id TEXT NOT NULL REFERENCES comm_templates(template_id), "
+            "area_or_system TEXT NOT NULL, "
+            "technician TEXT, "
+            "status TEXT NOT NULL DEFAULT 'draft' "
+            "CHECK (status IN ('draft','complete')), "
+            "created_at TEXT NOT NULL, "
+            "completed_at TEXT)"
+        )
+    if "comm_session_results" not in existing:
+        stmts.append(
+            "CREATE TABLE IF NOT EXISTS comm_session_results ("
+            "result_id TEXT PRIMARY KEY, "
+            "session_id TEXT NOT NULL REFERENCES comm_sessions(session_id) ON DELETE CASCADE, "
+            "item_id TEXT NOT NULL REFERENCES comm_template_items(item_id), "
+            "result_type TEXT CHECK (result_type IS NULL OR result_type IN ('Pass','Fail','N/A','Comment')), "
+            "measured_value TEXT, "
+            "comment TEXT, "
+            "recorded_at TEXT NOT NULL)"
+        )
+    if "comm_session_uploads" not in existing:
+        stmts.append(
+            "CREATE TABLE IF NOT EXISTS comm_session_uploads ("
+            "upload_id TEXT PRIMARY KEY, "
+            "session_id TEXT NOT NULL REFERENCES comm_sessions(session_id) ON DELETE CASCADE, "
+            "filename TEXT NOT NULL, "
+            "stored_path TEXT NOT NULL, "
+            "label TEXT, "
+            "category TEXT NOT NULL DEFAULT 'certificates', "
+            "created_at TEXT NOT NULL)"
+        )
+    if not stmts:
+        return
+    with engine.begin() as conn:
+        for stmt in stmts:
+            conn.execute(text(stmt))
+
+
+def _ensure_performance_indexes(engine: Engine) -> None:
+    """Add covering indexes for the highest-frequency read queries."""
+    indexes = [
+        # Audit log — every page filter + home recent-activity query
+        "CREATE INDEX IF NOT EXISTS ix_audit_events_project_occurred "
+        "ON audit_events (project_id, occurred_at DESC)",
+        # Audit log — ai_assist KPI count
+        "CREATE INDEX IF NOT EXISTS ix_audit_events_project_type "
+        "ON audit_events (project_id, event_type)",
+        # Register + Equipment + Compare selectors
+        "CREATE INDEX IF NOT EXISTS ix_documents_project_status "
+        "ON documents (project_id, status)",
+        # Home KPI open-RFI count
+        "CREATE INDEX IF NOT EXISTS ix_rfis_project_status "
+        "ON rfis (project_id, status)",
+        # Home KPI open-defect count + review queue
+        "CREATE INDEX IF NOT EXISTS ix_defects_project_status "
+        "ON defects (project_id, status)",
+        # Home KPI open-action count + review queue
+        "CREATE INDEX IF NOT EXISTS ix_action_items_project_status "
+        "ON action_items (project_id, status)",
+        # Equipment conflict review queue
+        "CREATE INDEX IF NOT EXISTS ix_equipment_conflicts_project_status "
+        "ON equipment_conflict_records (project_id, status)",
+    ]
+    with engine.begin() as conn:
+        for stmt in indexes:
+            conn.execute(text(stmt))

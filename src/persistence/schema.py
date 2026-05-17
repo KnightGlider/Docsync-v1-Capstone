@@ -96,6 +96,8 @@ documents = Table(
     ),
     Index("ix_documents_project", "project_id"),
     Index("ix_documents_family", "family_id"),
+    Index("ix_documents_project_discipline", "project_id", "discipline"),
+    Index("ix_documents_project_status", "project_id", "status"),
 )
 
 
@@ -173,6 +175,7 @@ equipment_document_facts = Table(
     Column("created_at", Text, nullable=False),
     Index("ix_equipment_document_facts_project_tag", "project_id", "equipment_tag"),
     Index("ix_equipment_document_facts_document", "document_id"),
+    Index("ix_equipment_document_facts_tag_document", "equipment_tag", "document_id"),
 )
 
 
@@ -422,6 +425,7 @@ audit_events = Table(
     Column("payload_json", Text),
     Column("correlation_id", Text),
     Index("ix_audit_project_time", "project_id", "occurred_at"),
+    Index("ix_audit_events_project_type", "project_id", "event_type"),
 )
 
 

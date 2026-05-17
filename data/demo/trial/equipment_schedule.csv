@@ -1,0 +1,20 @@
+tag,duty_description,manufacturer,model,capacity_kw,location
+AHU-L03-01,Air Handling Unit - Level 3 Plant Room (North),Daikin,AHU-N5000,45.0,L3 Plant Room North
+AHU-L03-02,Air Handling Unit - Level 3 Plant Room (South),Daikin,AHU-S5000,38.5,L3 Plant Room South
+FCU-L01-01,Fan Coil Unit - Level 1 Open Office Zone A,Fantech,FC-EC-1200,3.2,L1 Ceiling void - grid ref A3
+FCU-L01-02,Fan Coil Unit - Level 1 Open Office Zone B,Fantech,FC-EC-1200,3.2,L1 Ceiling void - grid ref B3
+FCU-L01-03,Fan Coil Unit - Level 1 Boardroom,Fantech,FC-EC-800,2.4,L1 Ceiling void - grid ref C1
+FCU-L02-01,Fan Coil Unit - Level 2 Open Office Zone A,Fantech,FC-EC-1200,3.2,L2 Ceiling void - grid ref A3
+FCU-L02-02,Fan Coil Unit - Level 2 Open Office Zone B,Fantech,FC-EC-1200,3.2,L2 Ceiling void - grid ref B3
+FCU-L02-03,Fan Coil Unit - Level 2 Meeting Room 1,Fantech,FC-EC-600,1.8,L2 Ceiling void - grid ref D2
+FCU-L02-04,Fan Coil Unit - Level 2 Meeting Room 2,Fantech,FC-EC-600,1.8,L2 Ceiling void - grid ref D4
+VAV-L02-01,VAV Box - Level 2 Zone 1 (North),Trox,TVZ-200,0,L2 Ceiling - grid ref A1-A4
+VAV-L02-02,VAV Box - Level 2 Zone 2 (Central),Trox,TVZ-200,0,L2 Ceiling - grid ref B2-B5
+VAV-L02-03,VAV Box - Level 2 Zone 3 (South),Trox,TVZ-200,0,L2 Ceiling - grid ref C3-C6
+VAV-L03-01,VAV Box - Level 3 Zone 1,Trox,TVZ-250,0,L3 Ceiling - grid ref A1-A3
+VAV-L03-02,VAV Box - Level 3 Zone 2,Trox,TVZ-250,0,L3 Ceiling - grid ref B1-B3
+EF-L03-01,Exhaust Fan - Level 3 Toilets (North core),Fantech,KV-250,0.75,L3 Roof
+EF-L03-02,Exhaust Fan - Level 3 Kitchen/Amenities,Fantech,KV-315,1.1,L3 Roof
+CWP-B1-01,Chilled Water Pump - Primary (duty),Grundfos,CM10-4,7.5,B1 Plant Room
+CWP-B1-02,Chilled Water Pump - Standby,Grundfos,CM10-4,7.5,B1 Plant Room
+CT-RF-01,Cooling Tower,BAC,VXT-150,150,Roof

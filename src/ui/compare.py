@@ -37,6 +37,7 @@ from src.services import (
     local_ai_service,
 )
 from src.ui import _ai
+from src.ui._components import navigate_with_prefill
 
 _TASK_TRADE_OPTIONS = (
     "Mechanical",
@@ -117,6 +118,21 @@ def _render_picker(project_id: str) -> None:
         )
         return
 
+    prefill = st.session_state.pop("cmp_prefill", {}) or {}
+    left_prefill = prefill.get("left_document_id")
+    right_prefill = prefill.get("right_document_id")
+    if left_prefill and right_prefill:
+        for candidate in families:
+            candidate_ids = [
+                v.version_id
+                for v in compare_service.list_versions_for_family(project_id, candidate)
+            ]
+            if left_prefill in candidate_ids and right_prefill in candidate_ids:
+                st.session_state["cmp_family"] = candidate
+                st.session_state["cmp_left"] = left_prefill
+                st.session_state["cmp_right"] = right_prefill
+                break
+
     family = st.selectbox("Family", options=families, key="cmp_family")
     versions = compare_service.list_versions_for_family(project_id, family)
     if len(versions) < 2:
@@ -126,13 +142,16 @@ def _render_picker(project_id: str) -> None:
     labels = {v.version_id: _version_label(v) for v in versions}
     ids = list(labels.keys())
     col_l, col_r = st.columns(2)
+    if st.session_state.get("cmp_left") not in ids:
+        st.session_state["cmp_left"] = ids[0]
+    if st.session_state.get("cmp_right") not in ids:
+        st.session_state["cmp_right"] = ids[-1]
     left = col_l.selectbox(
-        "Left", options=ids, index=0, format_func=lambda k: labels[k], key="cmp_left"
+        "Left", options=ids, format_func=lambda k: labels[k], key="cmp_left"
     )
     right = col_r.selectbox(
         "Right",
         options=ids,
-        index=len(ids) - 1,
         format_func=lambda k: labels[k],
         key="cmp_right",
     )
@@ -153,15 +172,16 @@ def _render_picker(project_id: str) -> None:
             st.error("Left and right versions must differ.")
             return
         try:
-            result = compare_service.compare_versions(
-                project_id,
-                CompareRequest(
-                    left_version_id=left,
-                    right_version_id=right,
-                    include_text_diff=include_text,
-                ),
-                actor=config.settings.default_actor,
-            )
+            with st.spinner("Extracting and comparing documents…"):
+                result = compare_service.compare_versions(
+                    project_id,
+                    CompareRequest(
+                        left_version_id=left,
+                        right_version_id=right,
+                        include_text_diff=include_text,
+                    ),
+                    actor=config.settings.default_actor,
+                )
         except AppError as exc:
             st.error(exc.message)
             return
@@ -497,6 +517,21 @@ def _render_equipment_review(
         """.format(rows="".join(rendered_rows)),
         unsafe_allow_html=True,
     )
+    jump_cols = st.columns(min(len(rows), 4))
+    for idx, row in enumerate(rows):
+        tag = row.get("equipment_tag")
+        if not tag:
+            continue
+        if jump_cols[idx % len(jump_cols)].button(
+            f"{tag} -> Equipment",
+            key=f"cmp_eq_jump_{compare_id}_{idx}_{tag}",
+            use_container_width=True,
+        ):
+            navigate_with_prefill(
+                "Equipment Document Search",
+                "eqdoc_prefill",
+                {"equipment_tag": tag},
+            )
 
     # ── Save as canonical ────────────────────────────────────────────────────
     # Offer "Save as canonical" for Changed / needs-review rows
