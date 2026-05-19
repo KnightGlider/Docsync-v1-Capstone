@@ -269,8 +269,7 @@ def _render_kpis(metrics: dict) -> None:
             key="home_kpi_ai_btn",
             use_container_width=True,
         ):
-            st.session_state["nav"] = "Local AI Assistant"
-            st.rerun()
+            navigate_with_prefill("Local AI Assistant", "_home_ai_nav", {})
     with col6:
         st.metric(
             "Needs Attention",
@@ -285,8 +284,7 @@ def _render_kpis(metrics: dict) -> None:
             key="home_kpi_review_btn",
             use_container_width=True,
         ):
-            st.session_state["nav"] = "Review Queue"
-            st.rerun()
+            navigate_with_prefill("Review Queue", "_home_rq_nav", {})
 
 
 def _render_continue_strip(project_id: str) -> None:
@@ -323,8 +321,7 @@ def _render_continue_strip(project_id: str) -> None:
     for i, (event, page) in enumerate(shortcuts):
         label = f"{event.event_type.replace('_', ' ').title()} -> {page}"
         if cols[i].button(label, key=f"continue_strip_{i}", use_container_width=True):
-            st.session_state["nav"] = page
-            st.rerun()
+            navigate_with_prefill(page, "_continue_strip_nav", {})
 
 
 def _render_today_focus(project_id: str) -> None:

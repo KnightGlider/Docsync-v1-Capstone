@@ -205,6 +205,10 @@ def test_resolved_defect_excluded(project_id):
 
 
 def test_past_due_action_appears(project_id):
+    """Past-due Medium-priority action surfaces with 'medium' severity.
+    High-priority actions now surface as 'high' (regardless of due date)
+    so this test uses Medium priority to cover the past-due-only path.
+    """
     yesterday = (date.today() - timedelta(days=1)).isoformat()
     with get_conn() as conn:
         conn.execute(
@@ -212,7 +216,7 @@ def test_past_due_action_appears(project_id):
                 action_id="act_001",
                 project_id=project_id,
                 title="Review HVAC schedule",
-                priority="High",
+                priority="Medium",
                 status="Open",
                 due_date=yesterday,
                 created_at=date.today().isoformat(),
@@ -226,6 +230,54 @@ def test_past_due_action_appears(project_id):
     assert items[0]["severity"] == "medium"
     assert items[0]["entity_id"] == "act_001"
     assert items[0]["jump_page"] == "Action Register"
+
+
+def test_high_priority_action_appears_without_due_date(project_id):
+    """High-priority open action surfaces even without a due date."""
+    today = date.today().isoformat()
+    with get_conn() as conn:
+        conn.execute(
+            action_items.insert().values(
+                action_id="act_high_noduedate",
+                project_id=project_id,
+                title="Critical HVAC repair",
+                priority="High",
+                status="Open",
+                due_date=None,
+                created_at=today,
+                updated_at=today,
+            )
+        )
+
+    items = review_queue_service.get_attention_items(project_id)
+    assert len(items) == 1
+    assert items[0]["category"] == "Action"
+    assert items[0]["severity"] == "high"
+    assert items[0]["entity_id"] == "act_high_noduedate"
+
+
+def test_critical_priority_action_surfaces_as_critical(project_id):
+    """Critical-priority open action gets 'critical' severity in the queue."""
+    today = date.today().isoformat()
+    with get_conn() as conn:
+        conn.execute(
+            action_items.insert().values(
+                action_id="act_critical",
+                project_id=project_id,
+                title="Emergency shutdown check",
+                priority="Critical",
+                status="Open",
+                due_date=None,
+                created_at=today,
+                updated_at=today,
+            )
+        )
+
+    items = review_queue_service.get_attention_items(project_id)
+    assert len(items) == 1
+    assert items[0]["category"] == "Action"
+    assert items[0]["severity"] == "critical"
+    assert items[0]["entity_id"] == "act_critical"
 
 
 def test_done_action_excluded(project_id):

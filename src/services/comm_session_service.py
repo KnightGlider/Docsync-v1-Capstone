@@ -232,6 +232,12 @@ def create_template(
             )
         )
         for idx, item in enumerate(items or []):
+            cktype = item.get("checkpoint_type", "pass_fail")
+            if cktype not in CHECKPOINT_TYPES:
+                raise ValidationError(
+                    f"Item {idx}: checkpoint_type must be one of {CHECKPOINT_TYPES}.",
+                    {"field": "checkpoint_type", "item_index": idx},
+                )
             conn.execute(
                 insert(comm_template_items).values(
                     item_id=new_id("citem"),
@@ -240,7 +246,7 @@ def create_template(
                     label=item.get("label", "").strip(),
                     category=item.get("category", "general"),
                     required=1 if item.get("required", True) else 0,
-                    checkpoint_type=item.get("checkpoint_type", "pass_fail"),
+                    checkpoint_type=cktype,
                     expected_value=item.get("expected_value"),
                     notes=item.get("notes"),
                 )

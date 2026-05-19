@@ -191,7 +191,13 @@ def _render_group(
                         "Defect": "defects_prefill",
                         "Action": "actions_prefill",
                     }.get(category, "rfis_prefill")
-                    navigate_with_prefill(item["jump_page"], _prefill_key, item)
+                    # Send entity_id so destination page can pre-select the exact record.
+                    # status_filter="All" ensures the record is visible regardless of
+                    # the page's current filter setting.
+                    _prefill_data: dict = {"entity_id": item["entity_id"]}
+                    if category in ("RFI", "Defect"):
+                        _prefill_data["status_filter"] = "All"
+                    navigate_with_prefill(item["jump_page"], _prefill_key, _prefill_data)
                 with action_cols[1]:
                     with st.popover("Dismiss"):
                         reason = st.text_input(

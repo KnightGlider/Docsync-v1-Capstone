@@ -257,6 +257,8 @@ def _filters_toolbar() -> dict:
         "Narrow by status, priority, trade, and assignee without losing the detail panel.",
     )
     prefill = st.session_state.pop("actions_prefill", {}) or {}
+    if prefill.get("entity_id"):
+        st.session_state["_action_select_target"] = prefill["entity_id"]
     saved = get_page_filters("actions")
     if prefill.get("status_filter"):
         saved = {**saved, "status_filter": prefill["status_filter"]}
@@ -346,6 +348,10 @@ def _render_detail(project_id: str, rows: list[dict]) -> None:
         return
     _render_panel_title("Action detail", "Selected item, context, and update controls.")
     options = {row["action_id"]: row["title"] for row in rows}
+    # Pre-select a specific action when navigating from Review Queue deep-link.
+    _target = st.session_state.pop("_action_select_target", None)
+    if _target and _target in options:
+        st.session_state["actions_detail_pick"] = _target
     selected_id = st.selectbox(
         "Select an action to edit",
         options=list(options.keys()),

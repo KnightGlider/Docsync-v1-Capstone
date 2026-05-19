@@ -74,12 +74,28 @@ def get_attention_items(project_id: str) -> list[dict]:
 
                     UNION ALL
 
+                    SELECT 'Action',
+                           CASE WHEN priority = 'Critical' THEN 'critical' ELSE 'high' END,
+                           CASE
+                               WHEN due_date IS NOT NULL AND due_date < :today
+                                   THEN 'Overdue ' || priority || ' action: ' || title || ' (due ' || due_date || ')'
+                               ELSE priority || ' action: ' || title
+                           END,
+                           action_id, 'Action Register'
+                      FROM action_items
+                     WHERE project_id = :pid
+                       AND status NOT IN ('Done', 'Cancelled')
+                       AND priority IN ('Critical', 'High')
+
+                    UNION ALL
+
                     SELECT 'Action', 'medium',
                            'Past-due action: ' || title || ' (due ' || due_date || ')',
                            action_id, 'Action Register'
                       FROM action_items
                      WHERE project_id = :pid
                        AND status NOT IN ('Done', 'Cancelled')
+                       AND (priority NOT IN ('Critical', 'High') OR priority IS NULL)
                        AND due_date IS NOT NULL
                        AND due_date < :today
                 )
@@ -131,7 +147,10 @@ def count_attention_items(project_id: str) -> int:
                      AND severity IN ('High','Critical'))
                 + (SELECT COUNT(*) FROM action_items
                    WHERE project_id = :pid AND status NOT IN ('Done','Cancelled')
-                     AND due_date IS NOT NULL AND due_date < :today)
+                     AND (
+                         priority IN ('Critical','High')
+                         OR (due_date IS NOT NULL AND due_date < :today)
+                     ))
                 """
             ),
             {"pid": project_id, "today": today},

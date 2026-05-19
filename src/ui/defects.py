@@ -348,6 +348,10 @@ def _render_detail(project_id: str, rows: list[dict], key: str) -> None:
         f"{r['description'][:60]}"
         for r in rows
     }
+    # Pre-select a specific defect when navigating from Review Queue deep-link.
+    _target = st.session_state.pop("_defect_select_target", None)
+    if _target and _target in labels:
+        st.session_state[f"defect_pick_{key}"] = _target
     picked = st.selectbox(
         "Inspect defect",
         options=list(labels.keys()),
@@ -455,6 +459,8 @@ def _filter_rows(rows: list[dict]) -> list[dict]:
     rows = deduped
 
     prefill = st.session_state.pop("defects_prefill", {}) or {}
+    if prefill.get("entity_id"):
+        st.session_state["_defect_select_target"] = prefill["entity_id"]
     saved = get_page_filters("defects")
     if prefill.get("status_filter"):
         saved = {**saved, "filter": "All" if prefill["status_filter"] == "All" else "Critical Open"}

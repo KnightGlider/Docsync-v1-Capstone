@@ -1915,6 +1915,11 @@ def parse_itp_draft(content: str) -> dict[str, Any]:
             source = _clean_text(raw.get("source"), limit=200)
             if not label or not category or not source:
                 continue
+            # Normalise checkpoint_type to one of the three valid values;
+            # AI sometimes invents strings like "Trap Verification".
+            _cktype_raw = _clean_text(raw.get("checkpoint_type"), limit=80).lower()
+            _VALID_CKTYPE = {"pass_fail", "measure", "comment_only"}
+            _cktype = _cktype_raw if _cktype_raw in _VALID_CKTYPE else "pass_fail"
             custom_items.append(
                 {
                     "equipment_tag": _clean_text(
@@ -1922,10 +1927,7 @@ def parse_itp_draft(content: str) -> dict[str, Any]:
                     ).upper(),
                     "label": label,
                     "category": category,
-                    "checkpoint_type": _clean_text(
-                        raw.get("checkpoint_type"), limit=80
-                    )
-                    or "pass_fail",
+                    "checkpoint_type": _cktype,
                     "recommended_hold_point": _normalise_hold_point(
                         raw.get("recommended_hold_point")
                     ),

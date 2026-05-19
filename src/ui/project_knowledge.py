@@ -12,6 +12,8 @@ from datetime import date
 from html import escape
 from typing import Any
 
+from src.infrastructure.fmt import fmt_date_au
+
 import streamlit as st
 
 from src import config
@@ -144,7 +146,7 @@ def _render_chat_tab(project_id: str) -> None:
     if notes:
         latest = notes[0]
         with st.expander(
-            f"📋 Carry-overs from last check-in ({latest.note_date.isoformat()})",
+            f"📋 Carry-overs from last check-in ({fmt_date_au(latest.note_date)})",
             expanded=False,
         ):
             st.markdown(latest.content)
@@ -229,7 +231,7 @@ def _render_weekly_checkin_tab(project_id: str) -> None:
     if notes:
         with st.expander(f"Previous weekly notes ({len(notes)})", expanded=False):
             for note in notes[:8]:
-                st.markdown(f"**{note.note_date.isoformat()}** — {escape(note.title)}")
+                st.markdown(f"**{fmt_date_au(note.note_date)}** — {escape(note.title)}")
                 st.caption(note.path)
     else:
         st.info("No weekly check-in notes saved yet for this project.")

@@ -370,6 +370,10 @@ def _render_detail(project_id: str, rows: list[dict], key: str) -> None:
         r["rfi_id"]: f"{r.get('number') or r['rfi_id']} · {r['title']}"
         for r in rows
     }
+    # Pre-select a specific RFI when navigating from Review Queue deep-link.
+    _target = st.session_state.pop("_rfi_select_target", None)
+    if _target and _target in labels:
+        st.session_state[f"rfi_pick_{key}"] = _target
     picked = st.selectbox(
         "Inspect RFI",
         options=list(labels.keys()),
@@ -423,6 +427,8 @@ def render() -> None:
         return
 
     prefill = st.session_state.pop("rfis_prefill", {}) or {}
+    if prefill.get("entity_id"):
+        st.session_state["_rfi_select_target"] = prefill["entity_id"]
     saved_filters = get_page_filters("rfis")
     if prefill.get("status_filter"):
         saved_filters = {**saved_filters, "status_filter": prefill["status_filter"]}
