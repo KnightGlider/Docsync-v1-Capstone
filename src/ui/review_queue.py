@@ -186,7 +186,12 @@ def _render_group(
                     key=f"rq_jump_{item_id}",
                     use_container_width=True,
                 ):
-                    navigate_with_prefill(item["jump_page"], "_rq_last_jump", item)
+                    _prefill_key = {
+                        "RFI": "rfis_prefill",
+                        "Defect": "defects_prefill",
+                        "Action": "actions_prefill",
+                    }.get(category, "rfis_prefill")
+                    navigate_with_prefill(item["jump_page"], _prefill_key, item)
                 with action_cols[1]:
                     with st.popover("Dismiss"):
                         reason = st.text_input(

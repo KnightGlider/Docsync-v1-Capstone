@@ -7,6 +7,7 @@ Ollama model to draft an answer.
 
 from __future__ import annotations
 
+import hashlib
 from datetime import date
 from html import escape
 from typing import Any
@@ -238,6 +239,7 @@ def _render_weekly_checkin_tab(project_id: str) -> None:
         note_date = col_date.date_input(
             "Check-in date",
             value=date.today(),
+            format="DD/MM/YYYY",
             key=f"weekly_date_{project_id}",
         )
         attendees = col_attendees.text_input(
@@ -332,7 +334,6 @@ def _render_weekly_checkin_tab(project_id: str) -> None:
             "Reviewed weekly note",
             value=markdown,
             height=360,
-            key=f"weekly_markdown_{project_id}",
         )
     if st.button(
         "Save weekly note",
@@ -927,7 +928,10 @@ def _render_history(project_id: str) -> None:
         )
         return
 
-    for idx, item in enumerate(reversed(history), start=1):
+    for item in reversed(history):
+        # Use a stable suffix derived from the question text so that key names
+        # don't shift when new items are prepended to the rendered list.
+        _suffix = hashlib.md5(item["question"].encode(), usedforsecurity=False).hexdigest()[:12]
         with st.container(border=True):
             st.markdown(f"**Question:** {item['question']}")
             st.markdown(item["answer"])
@@ -940,7 +944,7 @@ def _render_history(project_id: str) -> None:
                 st.caption(
                     "Draft-only project knowledge answer: " + " · ".join(meta)
                 )
-            _render_evidence(item.get("evidence") or [], suffix=str(idx))
+            _render_evidence(item.get("evidence") or [], suffix=_suffix)
 
 
 def _render_evidence(hits, *, suffix: str) -> None:
