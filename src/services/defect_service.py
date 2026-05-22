@@ -31,6 +31,7 @@ from src.persistence.repositories import (
     defect_update,
     projects_get,
 )
+from src.persistence.schema import defects
 from src.services import audit_service
 
 log = get_logger(__name__)
@@ -247,6 +248,40 @@ def patch(
         "defect_patch",
         extra={"correlation_id": correlation_id, "project_id": project_id},
     )
+
+
+def patch_many(
+    project_id: str,
+    defect_ids: list[str],
+    patch: DefectPatch,
+    actor: str = "local_user",
+) -> int:
+    """Bulk-patch a list of defects. One audit event. Returns count."""
+    if not defect_ids:
+        return 0
+    correlation_id = new_correlation_id()
+    fields: dict = {}
+    if patch.status is not None:
+        fields["status"] = patch.status
+    if patch.closed_date is not None:
+        fields["closed_date"] = patch.closed_date.isoformat()
+    if patch.resolution_notes is not None:
+        fields["resolution_notes"] = patch.resolution_notes
+    if not fields:
+        return 0
+    with get_conn() as conn:
+        conn.execute(
+            defects.update().where(defects.c.defect_id.in_(defect_ids)).values(**fields)
+        )
+        audit_service.record(
+            event_type="defect_patch_many",
+            project_id=project_id,
+            actor=actor,
+            payload={"count": len(defect_ids), "changes": [*fields.keys()]},
+            correlation_id=correlation_id,
+            conn=conn,
+        )
+    return len(defect_ids)
 
 
 def list(project_id: str, status_filter: str | None = None) -> list[dict]:  # noqa: A001

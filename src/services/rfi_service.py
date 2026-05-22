@@ -30,6 +30,7 @@ from src.persistence.repositories import (
     rfi_list,
     rfi_update,
 )
+from src.persistence.schema import rfis
 from src.services import audit_service
 
 log = get_logger(__name__)
@@ -201,6 +202,40 @@ def patch(
         "rfi_patch",
         extra={"correlation_id": correlation_id, "project_id": project_id},
     )
+
+
+def patch_many(
+    project_id: str,
+    rfi_ids: list[str],
+    patch: RfiPatch,
+    actor: str = "local_user",
+) -> int:
+    """Bulk-patch a list of RFIs. One audit event. Returns count."""
+    if not rfi_ids:
+        return 0
+    correlation_id = new_correlation_id()
+    fields: dict = {}
+    if patch.status is not None:
+        fields["status"] = patch.status
+    if patch.closed_date is not None:
+        fields["closed_date"] = patch.closed_date.isoformat()
+    if patch.closed_by is not None:
+        fields["closed_by"] = patch.closed_by
+    if not fields:
+        return 0
+    with get_conn() as conn:
+        conn.execute(
+            rfis.update().where(rfis.c.rfi_id.in_(rfi_ids)).values(**fields)
+        )
+        audit_service.record(
+            event_type="rfi_patch_many",
+            project_id=project_id,
+            actor=actor,
+            payload={"count": len(rfi_ids), "changes": [*fields.keys()]},
+            correlation_id=correlation_id,
+            conn=conn,
+        )
+    return len(rfi_ids)
 
 
 def list(project_id: str, only_overdue: bool = False) -> list[dict]:  # noqa: A001

@@ -37,6 +37,7 @@ from src.persistence.repositories import (
     documents_get,
     projects_get,
 )
+from src.persistence.schema import action_items
 from src.services import audit_service
 
 log = get_logger(__name__)
@@ -323,6 +324,36 @@ def patch(
         "action_patch",
         extra={"correlation_id": correlation_id, "project_id": project_id},
     )
+
+
+def patch_many(
+    project_id: str,
+    action_ids: list[str],
+    req: ActionPatch,
+    actor: str = "local_user",
+) -> int:
+    """Bulk-patch a list of action items. One audit event. Returns count."""
+    if not action_ids:
+        return 0
+    correlation_id = new_correlation_id()
+    fields = _patch_fields(req)
+    if not fields:
+        return 0
+    with get_conn() as conn:
+        conn.execute(
+            action_items.update()
+            .where(action_items.c.action_id.in_(action_ids))
+            .values(**fields)
+        )
+        audit_service.record(
+            event_type="action_patch_many",
+            project_id=project_id,
+            actor=actor,
+            payload={"count": len(action_ids), "changes": [*fields.keys()]},
+            correlation_id=correlation_id,
+            conn=conn,
+        )
+    return len(action_ids)
 
 
 def list(  # noqa: A001 — service surface mirrors rfi_service.list / defect_service.list
