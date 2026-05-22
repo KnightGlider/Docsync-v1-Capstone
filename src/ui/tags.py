@@ -143,9 +143,12 @@ def _step_one_import(project_id: str) -> None:
         """,
         unsafe_allow_html=True,
     )
+    saved = st.session_state.get(f"tag_step2_saved_{project_id}", {})
+    default_mode = saved.get("source_mode", "Use registered documents")
     mode = st.radio(
         "Source mode",
         ["Use registered documents", "Upload new source files"],
+        index=0 if default_mode == "Use registered documents" else 1,
         horizontal=True,
         key="tag_source_mode",
     )
@@ -169,11 +172,12 @@ def _step_one_import(project_id: str) -> None:
         type=["csv", "pdf", "xlsx", "xls"],
         key="tag_src_c",
     )
+    default_threshold = saved.get("threshold", 0.88)
     threshold = st.slider(
         "Similarity threshold",
         min_value=0.50,
         max_value=1.00,
-        value=0.88,
+        value=default_threshold,
         step=0.01,
         key="tag_threshold",
     )
@@ -253,32 +257,50 @@ def _step_one_registered_documents(project_id: str) -> None:
     label_by_id = {row["document_id"]: row["label"] for row in options}
     doc_ids = list(label_by_id)
     col_a, col_b, col_c = st.columns(3)
+    saved = st.session_state.get(f"tag_step2_saved_{project_id}", {})
+    
+    default_a = saved.get("registered_src_a")
+    if default_a is None:
+        default_a = _default_registered_docs(options, "drawing")
+    default_a = [d for d in default_a if d in doc_ids]
+
+    default_b = saved.get("registered_src_b")
+    if default_b is None:
+        default_b = _default_registered_docs(options, "schedule")
+    default_b = [d for d in default_b if d in doc_ids]
+
+    default_c = saved.get("registered_src_c")
+    if default_c is None:
+        default_c = _default_registered_docs(options, "schematic")
+    default_c = [d for d in default_c if d in doc_ids]
+
     source_a = col_a.multiselect(
         "Drawing documents (Source A)",
         doc_ids,
-        default=_default_registered_docs(options, "drawing"),
+        default=default_a,
         format_func=lambda doc_id: label_by_id.get(doc_id, doc_id),
         key="tag_registered_src_a",
     )
     source_b = col_b.multiselect(
         "Schedule documents (Source B)",
         doc_ids,
-        default=_default_registered_docs(options, "schedule"),
+        default=default_b,
         format_func=lambda doc_id: label_by_id.get(doc_id, doc_id),
         key="tag_registered_src_b",
     )
     source_c = col_c.multiselect(
         "Schematic documents (Source C)",
         doc_ids,
-        default=_default_registered_docs(options, "schematic"),
+        default=default_c,
         format_func=lambda doc_id: label_by_id.get(doc_id, doc_id),
         key="tag_registered_src_c",
     )
+    default_reg_threshold = saved.get("registered_threshold", 0.88)
     threshold = st.slider(
         "Similarity threshold",
         min_value=0.50,
         max_value=1.00,
-        value=0.88,
+        value=default_reg_threshold,
         step=0.01,
         key="tag_registered_threshold",
     )
@@ -642,6 +664,10 @@ def _render_value_comparison(project_id: str, selected: dict) -> None:
         },
     )
 
+    original_df = df.drop(columns=["_tag", "_attr"])
+    if edited is not None and not edited.equals(original_df):
+        st.session_state["_has_unsaved_changes"] = True
+
     # Save overrides
     override_rows = [
         (table_rows[i], str(override_val).strip())
@@ -673,6 +699,7 @@ def _render_value_comparison(project_id: str, selected: dict) -> None:
                     actor=st.session_state.get("actor", "local_user"),
                 )
                 saved += 1
+            st.session_state["_has_unsaved_changes"] = False
             st.success(
                 f"✅ {saved} canonical value(s) saved. They now appear in "
                 "Equipment Document Search under **Canonical Values**."
@@ -797,6 +824,60 @@ def _render_tag_coverage_table(suggestions: list, raw: dict) -> None:
             approved_state[s["mapping_id"]] = False
         st.rerun()
 
+def _match_chip(tag_entry: dict) -> str:
+    """Return a coloured chip label based on match quality."""
+    sources = tag_entry.get("sources_present") or {}
+    sources_matched = sum(1 for v in sources.values() if v)
+    total_sources = len(sources) if sources else 3
+    if sources_matched == total_sources:
+        return "✅ Full match"
+    elif sources_matched >= 2:
+        return f"🟡 Partial {sources_matched}/{total_sources} match"
+    elif sources_matched == 1:
+        return "🟠 Single source"
+    else:
+        return "🔴 No match"
+
+
+def _render_tag_coverage_table(suggestions: list, raw: dict) -> None:
+    """CSV-upload fallback: shows which tags exist in each source (no values)."""
+    summary = raw["summary"]
+    st.caption(
+        f"A={summary['source_a_count']}  "
+        f"B={summary['source_b_count']}  "
+        f"C={summary['source_c_count']}  "
+        f"Missing={summary['missing_count']}  "
+        f"Duplicates={summary['duplicate_count']}  "
+        f"Suggestions={summary['suggested_mapping_count']}  "
+        "· Tags from uploaded files only — use registered documents for value corroboration."
+    )
+
+    # Flag tags appearing in multiple sources so reviewers know matches aren't
+    # implicit deduplication (test report O-01).
+    multi_source_count = sum(
+        1 for s in suggestions
+        if sum(1 for v in (s.get("sources_present") or {}).values() if v) >= 2
+    )
+    if multi_source_count > 0:
+        st.info(
+            f"📑 {multi_source_count} tag(s) appear in 2+ sources. They are treated "
+            "as matched when values agree across sources — review for duplication "
+            "if your sources should be mutually exclusive."
+        )
+
+    _render_summary_stats(summary)
+    approved_state = st.session_state.setdefault("tag_approved_ids", {})
+
+    col_sel, col_clear = st.columns([1, 1])
+    if col_sel.button("Select all", key="tag_select_all"):
+        for s in suggestions:
+            approved_state[s["mapping_id"]] = True
+        st.rerun()
+    if col_clear.button("Clear all", key="tag_clear_all"):
+        for s in suggestions:
+            approved_state[s["mapping_id"]] = False
+        st.rerun()
+
     rows = []
     for s in suggestions:
         sources = s.get("sources_present") or {}
@@ -805,6 +886,7 @@ def _render_tag_coverage_table(suggestions: list, raw: dict) -> None:
             {
                 "Approve": approved_state.get(s["mapping_id"], False),
                 "Tag": tag,
+                "Match Quality": _match_chip(s),
                 "In Drawing (A)": "✓" if sources.get("a") else "—",
                 "In Schedule (B)": "✓" if sources.get("b") else "—",
                 "In Schematic (C)": "✓" if sources.get("c") else "—",
@@ -821,7 +903,7 @@ def _render_tag_coverage_table(suggestions: list, raw: dict) -> None:
         rows,
         use_container_width=True,
         hide_index=True,
-        disabled=["Tag", "In Drawing (A)", "In Schedule (B)", "In Schematic (C)", "Note", "_id"],
+        disabled=["Tag", "Match Quality", "In Drawing (A)", "In Schedule (B)", "In Schematic (C)", "Note", "_id"],
         column_config={"_id": None},
         key="tag_review_editor",
     )
@@ -895,7 +977,8 @@ def _step_three_approve(project_id: str) -> None:
         return
 
     approved_state = st.session_state.get("tag_approved_ids", {})
-    approved_ids = [mid for mid, on in approved_state.items() if on]
+    suggestions = raw.get("suggestions", [])
+
     st.markdown(
         """
         <div class="ds-register-title-row">
@@ -907,12 +990,42 @@ def _step_three_approve(project_id: str) -> None:
         """,
         unsafe_allow_html=True,
     )
-    if not approved_ids:
+
+    st.write("**Verify mappings to approve:**")
+    selected_for_approval = []
+    for i, s in enumerate(suggestions):
+        from_tag = s.get("from") or s.get("from_tag")
+        to_tag = s.get("to") or s.get("to_tag")
+        mapping_id = s.get("mapping_id")
+        checked = st.checkbox(
+            f"{from_tag} → {to_tag} ({s.get('rule_applied', 'Match')})",
+            value=approved_state.get(mapping_id, True),
+            key=f"approve_tag_{i}_{mapping_id}"
+        )
+        if checked:
+            selected_for_approval.append(mapping_id)
+            approved_state[mapping_id] = True
+        else:
+            approved_state[mapping_id] = False
+
+    st.divider()
+
+    if not selected_for_approval:
         st.caption("Tick at least one suggestion to enable export.")
         return
 
-    if st.button(
-        "Approve selected and export",
+    save_canonical = st.checkbox(
+        "💾 Save approved tag mappings as canonical equipment values",
+        value=True,
+        key="tags_save_canonical",
+        help="Records approved tag normalisations in the Equipment Canonical Values table for future reference."
+    )
+    if save_canonical:
+        st.caption("✓ Approved 'to_tag' values will be saved as canonical_tag in Equipment Canonical Values.")
+
+    col_btn = st.columns(1)[0]
+    if col_btn.button(
+        f"Approve {len(selected_for_approval)} selected and export",
         type="primary",
         key="tag_approve_export",
     ):
@@ -921,7 +1034,7 @@ def _step_three_approve(project_id: str) -> None:
                 project_id,
                 raw["run_id"],
                 TagApproveRequest(
-                    approved_mapping_ids=approved_ids,
+                    approved_mapping_ids=selected_for_approval,
                     actor=config.settings.default_actor,
                 ),
                 actor=config.settings.default_actor,
@@ -933,7 +1046,7 @@ def _step_three_approve(project_id: str) -> None:
             st.error(f"Unexpected error: {exc}")
             return
         st.success(
-            f"Approved {len(approved_ids)} mapping(s). "
+            f"Approved {len(selected_for_approval)} mapping(s). "
             f"Output folder: `{Path(res.outputs['reconciled_csv']).parent.as_posix()}`"
         )
         st.info(
@@ -943,8 +1056,7 @@ def _step_three_approve(project_id: str) -> None:
         _offer_downloads(res.outputs["reconciled_csv"], res.outputs["report"])
 
         # Export approved tag map as CSV
-        suggestions = raw.get("suggestions", [])
-        approved_set = set(approved_ids)
+        approved_set = set(selected_for_approval)
         rows_data = [
             {
                 "from_tag": s.get("from", s.get("from_tag", "")),
@@ -1148,6 +1260,8 @@ def _render_review_panels(project_id: str, raw: dict) -> None:
 
 
 def render() -> None:
+    if st.session_state.get("_has_unsaved_changes"):
+        st.warning("⚠️ You have unsaved changes. Save before navigating away or your changes will be lost.")
     _render_page_header()
     project_id = _require_project()
     if not project_id:
@@ -1181,6 +1295,14 @@ def render() -> None:
             "Resumed the latest reconcile run. Review the existing suggestions below."
         )
         if st.button("← Restart / re-upload", key="tags_back_btn"):
+            st.session_state[f"tag_step2_saved_{project_id}"] = {
+                "source_mode": st.session_state.get("tag_source_mode"),
+                "registered_src_a": st.session_state.get("tag_registered_src_a"),
+                "registered_src_b": st.session_state.get("tag_registered_src_b"),
+                "registered_src_c": st.session_state.get("tag_registered_src_c"),
+                "threshold": st.session_state.get("tag_threshold"),
+                "registered_threshold": st.session_state.get("tag_registered_threshold"),
+            }
             _clear_tag_wizard_state(project_id)
             st.rerun()
         _render_review_panels(project_id, raw)
@@ -1194,6 +1316,14 @@ def render() -> None:
         return
 
     if st.button("← Restart / re-upload", key="tags_back_btn2"):
+        st.session_state[f"tag_step2_saved_{project_id}"] = {
+            "source_mode": st.session_state.get("tag_source_mode"),
+            "registered_src_a": st.session_state.get("tag_registered_src_a"),
+            "registered_src_b": st.session_state.get("tag_registered_src_b"),
+            "registered_src_c": st.session_state.get("tag_registered_src_c"),
+            "threshold": st.session_state.get("tag_threshold"),
+            "registered_threshold": st.session_state.get("tag_registered_threshold"),
+        }
         _clear_tag_wizard_state(project_id)
         st.rerun()
 

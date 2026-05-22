@@ -42,7 +42,7 @@ from src.services.ai_workflow_service import (
     parse_timeline_risk_analysis,
     parse_timeline_smart_checklist,
 )
-from src.ui._components import status_badge
+from src.ui._components import empty_state, render_back_breadcrumb, status_badge
 
 # ─── Constants ───────────────────────────────────────────────────────────────
 
@@ -503,15 +503,20 @@ def _render_gantt_tab(
 ) -> None:
     """Render a custom Gantt chart using Plotly shapes — always visible bars."""
     if not all_timelines:
-        st.info(
-            "No timelines yet. Create a timeline above to start scheduling.",
-            icon="📅",
+        empty_state(
+            "Timeline",
+            "No timeline yet",
+            "Create a project timeline to track team milestones and deliveries.",
         )
         return
 
     all_tasks = timeline_service.list_tasks(project_id, timeline_id=selected_timeline_id)
     if not all_tasks:
-        st.info("No tasks in this view. Add tasks in the Tasks tab.", icon="📋")
+        empty_state(
+            "Tasks",
+            "No tasks in this view",
+            "Add tasks in the Tasks tab to build the programme.",
+        )
         return
 
     # Colour-by toggle
@@ -1804,6 +1809,7 @@ def render() -> None:
         return
 
     _render_page_header()
+    render_back_breadcrumb()
 
     # Consume timeline_prefill sent from Action Register or other pages.
     _tl_prefill = st.session_state.pop("timeline_prefill", None) or {}

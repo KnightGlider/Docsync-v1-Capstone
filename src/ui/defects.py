@@ -19,7 +19,20 @@ from src.infrastructure.file_store import ensure_dir, project_dir
 from src.infrastructure.fmt import fmt_date_au
 from src.services import ai_workflow_service, defect_service
 from src.ui import _ai
-from src.ui._components import confirm_dialog, navigate_with_prefill, status_badge
+from src.ui._components import (
+    confirm_dialog,
+    empty_state,
+    navigate_with_prefill,
+    push_undo,
+    render_back_breadcrumb,
+    render_related_items_panel,
+    render_saved_views_toolbar,
+    render_undo_toast,
+    status_badge,
+    render_last_changed,
+    render_copy_summary,
+    render_ask_about_button,
+)
 from src.ui._components import get_page_filters, set_page_filters
 from src.ui._pickers import equipment_tag_picker
 
@@ -145,6 +158,13 @@ def _create_form(project_id: str) -> None:
             "Record the defect, optional photo evidence, and target close date.",
         )
         with st.form("defect_create_form", clear_on_submit=False):
+            photo = st.file_uploader(
+                "Photo (optional - drag or tap to attach)",
+                type=["jpg", "jpeg", "png", "webp"],
+                key="defect_photo_upload",
+            )
+            if photo:
+                st.image(photo, width=300, caption="Attached photo")
             col_a, col_b = st.columns(2)
             location = col_a.text_input("Location (optional)")
             with col_b:
@@ -176,11 +196,6 @@ def _create_form(project_id: str) -> None:
                 )
                 if has_target
                 else None
-            )
-            photo = st.file_uploader(
-                "Photo (optional)",
-                type=["jpg", "jpeg", "png", "webp"],
-                key="defect_photo_upload",
             )
             submitted = st.form_submit_button("Create defect", type="primary")
 
@@ -326,8 +341,46 @@ def _render_close_panel(project_id: str, row: dict) -> None:
         except AppError as exc:
             st.error(exc.message)
             return
+        push_undo(
+            "Closed defect",
+            lambda did=row["defect_id"], prev=row["status"]: defect_service.patch(
+                project_id,
+                did,
+                DefectPatch(status=prev),
+                actor=config.settings.default_actor,
+            ),
+        )
         st.session_state[f"{key_prefix}_intent"] = False
         st.success("Defect closed.")
+        if st.button("→ Back to open defects", key=f"defect_back_open_{row['defect_id']}"):
+            set_page_filters("defects", {"filter": "All"})
+            st.rerun()
+
+
+def _render_photo(row: dict) -> None:
+    photo_path = row.get("photo_path")
+    if not photo_path:
+        st.caption("No photo attached.")
+        return
+    path = Path(photo_path)
+    if not path.exists():
+        st.caption(f"Photo missing on disk: `{photo_path}`")
+        return
+    st.image(str(path), width=260)
+
+
+def _render_detail(project_id: str, rows: list[dict], key: str) -> None:
+    if not rows:
+        st.caption("No defects in this view.")
+        return
+    labels = {
+        r["defect_id"]: f"{r.get('equipment_tag') or r.get('location') or r['defect_id']} · "
+        f"{r['description'][:60]}"
+        for r in rows
+    }
+    # Pre-select a specific defect when navigating from Review Queue deep-link.
+    _target = st.session_state.pop("_defect_select_target", None)
+    if _target and _target in labels:
         if st.button("→ Back to open defects", key=f"defect_back_open_{row['defect_id']}"):
             set_page_filters("defects", {"filter": "All"})
             st.rerun()
@@ -378,6 +431,7 @@ def _render_detail(project_id: str, rows: list[dict], key: str) -> None:
             st.write(row["description"])
             st.write(f"**Raised:** {_fmt_raw_date(row.get('raised_date'))}")
             st.write(f"**Target:** {_fmt_raw_date(row.get('target_close_date'))}")
+            render_last_changed(row.get("closed_date") or row.get("raised_date"), row.get("location"))
             if row.get("equipment_tag"):
                 st.caption(f"Equipment tag: `{row['equipment_tag']}`")
             if row.get("location"):
@@ -403,6 +457,37 @@ def _render_detail(project_id: str, rows: list[dict], key: str) -> None:
                     },
                 )
         if row.get("status") not in ("Closed",):
+            col_act1, col_act2 = st.columns(2)
+            with col_act1:
+                if st.button(
+                    "Create rectification action",
+                    key=f"def_rectify_{row['defect_id']}",
+                    use_container_width=True,
+                ):
+                    navigate_with_prefill(
+                        "Action Register",
+                        "actions_prefill",
+                        {
+                            "title": f"Rectify defect {row['defect_id']}",
+                            "description": f"Rectification action for defect {row['defect_id']}: {row.get('description', '')}",
+                            "trade": row.get("trade", "") or "",
+                        },
+                    )
+            with col_act2:
+                if st.button(
+                    "Create clarifying RFI",
+                    key=f"def_clarify_{row['defect_id']}",
+                    use_container_width=True,
+                ):
+                    navigate_with_prefill(
+                        "RFIs",
+                        "rfis_prefill",
+                        {
+                            "subject": f"Clarification: Defect {row['defect_id']}",
+                            "description": f"Clarifying RFI for defect {row['defect_id']}: {row.get('description', '')}",
+                            "trade": row.get("trade", "") or "",
+                        },
+                    )
             if st.button(
                 "Raise RFI from this defect",
                 key=f"def_to_rfi_{row['defect_id']}",
@@ -466,6 +551,10 @@ def _render_detail(project_id: str, rows: list[dict], key: str) -> None:
                 ),
             )
         _render_close_panel(project_id, row)
+        render_related_items_panel(project_id, "defect", row["defect_id"])
+        st.divider()
+        render_copy_summary("defect", row)
+        render_ask_about_button("defect", row["defect_id"], row.get("description", "this defect")[:60])
 
 
 def _filter_rows(rows: list[dict]) -> list[dict]:
@@ -502,11 +591,30 @@ def _filter_rows(rows: list[dict]) -> list[dict]:
         horizontal=True,
         key="defects_status_chip",
     )
+    if st.button("✕ Clear filters", key="defects_clear_filters"):
+        st.session_state.pop("defects_status_chip", None)
+        st.session_state.pop("defects_trade_filter", None)
+        set_page_filters("defects", {})
+        st.rerun()
+
     trade = None
     if filter_val == "By Trade":
         trades = sorted({row.get("trade") for row in rows if row.get("trade")})
         trade = st.selectbox("Trade", trades or ["(none)"], key="defects_trade_filter")
     set_page_filters("defects", {"filter": filter_val, "trade": trade})
+    def _load_saved_defect_filters(filters: dict) -> None:
+        st.session_state["defects_status_chip"] = filters.get("filter", "All")
+        if filters.get("trade"):
+            st.session_state["defects_trade_filter"] = filters["trade"]
+        set_page_filters("defects", filters)
+        st.rerun()
+
+    render_saved_views_toolbar(
+        "defects",
+        st.session_state.get("sel_project_id", ""),
+        {"filter": filter_val, "trade": trade},
+        _load_saved_defect_filters,
+    )
 
     today = date.today()
     if filter_val == "Critical Open":
@@ -557,7 +665,6 @@ def _render_grouped_tabs(project_id: str, rows: list[dict]) -> None:
 
 
 def _render_tab(project_id: str, rows: list[dict], key: str) -> None:
-    df = _rows_to_df(rows)
     table_col, detail_col = st.columns([1.45, 1])
     with table_col:
         with st.container(border=True):
@@ -565,20 +672,114 @@ def _render_tab(project_id: str, rows: list[dict], key: str) -> None:
                 "Defect register",
                 "Scan severity, target dates, status, and linked equipment.",
             )
-            if not df.empty:
-                st.dataframe(
-                    df.drop(columns=["_id"]),
-                    use_container_width=True,
-                    hide_index=True,
-                )
+            if rows:
+                for row in rows:
+                    with st.container(border=True):
+                        col_img, col_desc, col_meta = st.columns([1, 4, 2])
+                        with col_img:
+                            photo_path = row.get("photo_path")
+                            if photo_path and Path(photo_path).exists():
+                                st.image(photo_path, width=70, caption=None)
+                            else:
+                                st.markdown("<div style='text-align: center; font-size: 24px; color: #ccc; padding-top: 15px;'>📷</div>", unsafe_allow_html=True)
+                        with col_desc:
+                            st.markdown(f"**{escape(row.get('description', '')[:100])}**")
+                            col_b1, col_b2 = st.columns(2)
+                            status_val = row["status"]
+                            sev_val = row["severity"]
+                            with col_b1:
+                                status_badge(status_val, _STATUS_KIND.get(status_val, "info"))
+                            with col_b2:
+                                status_badge(sev_val, _SEVERITY_KIND.get(sev_val, "info"))
+                            
+                            meta_parts = []
+                            if row.get("location"):
+                                meta_parts.append(f"📍 {row['location']}")
+                            if row.get("equipment_tag"):
+                                meta_parts.append(f"🏷️ `{row['equipment_tag']}`")
+                            if meta_parts:
+                                st.caption(" • ".join(meta_parts))
+                                
+                            if st.button("Inspect", key=f"inspect_{row['defect_id']}_{key}"):
+                                st.session_state[f"defect_pick_{key}"] = row["defect_id"]
+                                st.rerun()
+                                
+                        with col_meta:
+                            raw_raised = row.get("raised_date")
+                            raised_obj = date.fromisoformat(raw_raised) if raw_raised else None
+                            is_closed = row["status"] == DefectStatus.CLOSED.value
+                            today = date.today()
+                            days_open = (today - raised_obj).days if raised_obj and not is_closed else None
+                            
+                            if days_open is not None:
+                                st.caption(f"📅 Age: {days_open} days")
+                            else:
+                                st.caption("📅 Closed")
+                            
+                            raw_target = row.get("target_close_date")
+                            target_obj = date.fromisoformat(raw_target) if raw_target else None
+                            is_overdue = False
+                            if not is_closed and target_obj and target_obj < today:
+                                is_overdue = True
+                                
+                            if raw_target:
+                                target_str = _fmt_raw_date(raw_target)
+                                if is_overdue:
+                                    st.markdown(f"<span style='color: red; font-weight: bold;'>⚠️ Overdue (Due: {target_str})</span>", unsafe_allow_html=True)
+                                else:
+                                    st.caption(f"Due: {target_str}")
+                                    
+                with st.expander("Bulk select visible defects", expanded=False):
+                    selected_ids = []
+                    for row in rows:
+                        if st.checkbox(
+                            row.get("description", row["defect_id"])[:80],
+                            key=f"sel_defect_{row['defect_id']}",
+                        ):
+                            selected_ids.append(row["defect_id"])
+                    if selected_ids:
+                        st.caption(f"{len(selected_ids)} selected")
+                        col_ip, col_close, col_clear = st.columns(3)
+                        if col_ip.button("Mark In Progress", key="bulk_defect_ip"):
+                            defect_service.patch_many(
+                                project_id,
+                                selected_ids,
+                                DefectPatch(status=DefectStatus.IN_PROGRESS.value),
+                                actor=config.settings.default_actor,
+                            )
+                            for did in selected_ids:
+                                st.session_state.pop(f"sel_defect_{did}", None)
+                            st.toast(f"{len(selected_ids)} defect(s) updated.")
+                            st.rerun()
+                        if col_close.button("Mark Closed", key="bulk_defect_close"):
+                            defect_service.patch_many(
+                                project_id,
+                                selected_ids,
+                                DefectPatch(status=DefectStatus.CLOSED.value),
+                                actor=config.settings.default_actor,
+                            )
+                            for did in selected_ids:
+                                st.session_state.pop(f"sel_defect_{did}", None)
+                            st.toast(f"{len(selected_ids)} defect(s) closed.")
+                            st.rerun()
+                        if col_clear.button("Clear selection", key="bulk_defect_clear"):
+                            for did in selected_ids:
+                                st.session_state.pop(f"sel_defect_{did}", None)
+                            st.rerun()
             else:
-                st.caption("No defects in this view.")
+                empty_state(
+                    "!",
+                    "No defects logged yet",
+                    "Log defects on-site as you find them. Use the create form above to get started.",
+                )
     with detail_col:
         _render_detail(project_id, rows, key)
 
 
 def render() -> None:
     _render_page_header()
+    render_undo_toast()
+    render_back_breadcrumb()
     project_id = _require_project()
     if not project_id:
         return

@@ -317,6 +317,10 @@ def _render_items_table(result_items) -> None:
         use_container_width=True,
         hide_index=True,
         column_config={
+            "Order by": st.column_config.TextColumn(
+                "Order by",
+                help="Based on: Need date - Lead time (calendar) - Buffer (business)."
+            ),
             "Notes": st.column_config.TextColumn(
                 "Notes",
                 help="Risk explanation and mitigation context. Hover or expand below for full text.",
@@ -334,6 +338,43 @@ def _render_items_table(result_items) -> None:
                 st.write(r.risk_reason)
                 if getattr(r, "mitigation_prompt", None):
                     st.caption(f"Mitigation: {r.mitigation_prompt}")
+
+    # Build a lookup for lead_days, buffer_days, need_date from the input table
+    items_df = st.session_state.get("proc_items_df")
+    items_lookup = {}
+    if items_df is not None:
+        for _, row in items_df.iterrows():
+            name = str(row.get("item_name", "")).strip()
+            if name:
+                items_lookup[name] = {
+                    "lead_days": row.get("lead_days", 0),
+                    "buffer_days": row.get("buffer_days", 0),
+                    "need_date": row.get("need_date"),
+                }
+
+    with st.expander("ℹ️ How order-by dates are calculated"):
+        for item in result_items:
+            lookup = items_lookup.get(item.item_name, {})
+            lead_val = lookup.get("lead_days", "?")
+            buffer_val = lookup.get("buffer_days", "?")
+            need_val = lookup.get("need_date")
+            
+            if not need_val:
+                delivery_date_str = item.delivery_outflow.get("date")
+                if delivery_date_str:
+                    try:
+                        need_val = date.fromisoformat(delivery_date_str)
+                    except ValueError:
+                        pass
+            
+            need_str = fmt_date_au(need_val) if need_val else "N/A"
+            order_by_str = fmt_date_au(item.order_by_date) if getattr(item, "order_by_date", None) else "N/A"
+            st.write(f"**{item.item_name}** — Order by: **{order_by_str}**")
+            st.caption(
+                f"Based on: Need date {need_str} - Lead time {lead_val}d - Buffer {buffer_val}d. "
+                f"Lead = calendar days; Buffer = business days."
+            )
+
 
 
 def _render_chart(series: list[dict]) -> None:
@@ -370,17 +411,39 @@ def _render_chart(series: list[dict]) -> None:
     st.plotly_chart(fig, use_container_width=True)
 
 
-def _render_negative_windows(windows) -> None:
+def _render_negative_windows(windows, project_id: str) -> None:
     if not windows:
         st.success("No cash-negative windows detected.")
         return
     st.warning(f"{len(windows)} cash-negative window(s) detected:")
-    for w in windows:
+    for i, w in enumerate(windows):
+        start_val = getattr(w, "start", None) or w.get("start")
+        end_val = getattr(w, "end", None) or w.get("end")
+        duration = getattr(w, "duration_days", None) or w.get("duration_days")
+        shortfall = getattr(w, "max_shortfall", None) or w.get("max_shortfall")
+        
         st.markdown(
-            f"- **{fmt_date_au(w.start)} → {fmt_date_au(w.end)}** · "
-            f"{w.duration_days} day(s) · "
-            f"max shortfall **{fmt_money_au(w.max_shortfall)}**"
+            f"- **{fmt_date_au(start_val)} → {fmt_date_au(end_val)}** · "
+            f"{duration} day(s) · "
+            f"max shortfall **{fmt_money_au(shortfall)}**"
         )
+        if st.button(f"➕ Create action for this window", key=f"proc_action_{i}"):
+            from src.services import action_service
+            from src.domain.models import ActionCreate
+            from src import config
+            action_service.create(
+                project_id,
+                ActionCreate(
+                    title=f"Procurement risk: cash shortfall window",
+                    description=(
+                        f"Negative cash window detected from {fmt_date_au(start_val)} "
+                        f"to {fmt_date_au(end_val)}. Max shortfall: {fmt_money_au(shortfall)}."
+                    ),
+                    priority="High",
+                ),
+                actor=config.settings.default_actor,
+            )
+            st.success("Action created.")
 
 
 def _min_balance(series: list[dict]) -> float:
@@ -410,6 +473,15 @@ def _render_result_summary(result) -> None:
         )
     html.append("</div>")
     st.markdown("".join(html), unsafe_allow_html=True)
+
+    with st.expander("📋 Copy lookahead for site meeting / email", expanded=False):
+        lines = ["**Procurement Lookahead**", ""]
+        for item in result.items[:20]:
+            name = getattr(item, "item_name", "") or getattr(item, "description", "")
+            order_by = fmt_date_au(item.order_by_date) if getattr(item, "order_by_date", None) else ""
+            need = fmt_date_au(item.need_date) if getattr(item, "need_date", None) else ""
+            lines.append(f"• {name} — Order by: {order_by} — Need: {need}")
+        st.code("\n".join(lines), language=None)
 
 
 def _result_context(result) -> dict:
@@ -533,7 +605,17 @@ def render() -> None:
                 unsafe_allow_html=True,
             )
             if result.items:
-                _render_items_table(result.items)
+                show_late_only = st.checkbox("Show only late items", key="proc_late_only")
+                result_items = list(result.items)
+                if show_late_only:
+                    today = date.today()
+                    result_items = [
+                        i for i in result_items 
+                        if getattr(i, "order_by_date", None) and (
+                            i.order_by_date if isinstance(i.order_by_date, date) else pd.to_datetime(i.order_by_date).date()
+                        ) < today
+                    ]
+                _render_items_table(result_items)
         with st.container(border=True):
             st.markdown(
                 """
@@ -544,7 +626,7 @@ def render() -> None:
                 """,
                 unsafe_allow_html=True,
             )
-            _render_negative_windows(result.negative_windows)
+            _render_negative_windows(result.negative_windows, project_id)
             if result.cashflow_series:
                 _render_chart(result.cashflow_series)
     with right:

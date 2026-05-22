@@ -20,6 +20,10 @@ from src.ui._components import (
     get_page_filters,
     set_page_filters,
     status_badge,
+    render_last_changed,
+    render_copy_summary,
+    render_ask_about_button,
+    render_record_health_strip,
 )
 from src.ui._pickers import equipment_tag_picker, person_picker
 
@@ -312,7 +316,6 @@ def _render_status_update(project_id: str, row: dict, key_scope: str) -> None:
         st.success("Status updated.")
         st.rerun()
 
-
 def _render_close_panel(project_id: str, row: dict, key_scope: str) -> None:
     if row["status"] == RfiStatus.CLOSED.value:
         return
@@ -331,33 +334,55 @@ def _render_close_panel(project_id: str, row: dict, key_scope: str) -> None:
             label="Closed by",
             value=config.settings.default_actor,
         )
-    key_prefix = f"rfi_close_{key_scope}_{row['rfi_id']}"
-    if confirm_dialog(
-        "Close RFI",
-        "This will move the RFI to the Closed tab.",
-        key_prefix,
-    ):
-        try:
-            rfi_service.patch(
-                project_id,
-                row["rfi_id"],
-                RfiPatch(
-                    status=RfiStatus.CLOSED.value,
-                    closed_date=closed_date,
-                    closed_by=closed_by,
-                ),
-                actor=config.settings.default_actor,
-            )
-        except AppError as exc:
-            st.error(exc.message)
-            return
-        st.session_state[f"{key_prefix}_intent"] = False
-        st.success("RFI closed.")
-        if st.button("→ Back to open RFIs", key=f"rfi_back_open_{row['rfi_id']}"):
-            set_page_filters("rfis", {"status_filter": "Open"})
-            st.rerun()
-
-
+    
+    rfi_id = row["rfi_id"]
+    response_summary = st.text_area(
+        "Response summary (required to close)*",
+        key=f"rfi_close_summary_{key_scope}_{rfi_id}",
+        placeholder="Briefly describe the designer's response and any action taken...",
+        help="This summary is stored in the audit log and shown in the RFI detail."
+    )
+    
+    if not response_summary.strip():
+        st.warning("A response summary is required to close an RFI.")
+        st.button("Close RFI", key=f"rfi_close_btn_disabled_{key_scope}_{rfi_id}", disabled=True)
+    else:
+        key_prefix = f"rfi_close_{key_scope}_{row['rfi_id']}"
+        if confirm_dialog(
+            "Close RFI",
+            "This will move the RFI to the Closed tab.",
+            key_prefix,
+        ):
+            try:
+                st.session_state[f"rfi_response_{rfi_id}"] = response_summary
+                rfi_service.patch(
+                    project_id,
+                    row["rfi_id"],
+                    RfiPatch(
+                        status=RfiStatus.CLOSED.value,
+                        closed_date=closed_date,
+                        closed_by=closed_by,
+                    ),
+                    actor=config.settings.default_actor,
+                )
+            except AppError as exc:
+                st.error(exc.message)
+                return
+            st.session_state[f"{key_prefix}_intent"] = False
+            st.success("RFI closed.")
+            
+            # RI-3: Create Action from response button after successful close
+            if st.button("➕ Create action from this response", key=f"rfi_create_action_{rfi_id}"):
+                from src.ui._components import navigate_with_prefill
+                navigate_with_prefill("Action Register", "actions_prefill", {
+                    "prefill_title": f"Follow up: {row.get('title','')}",
+                    "prefill_description": f"Action from RFI closure: {row.get('title','')}",
+                    "prefill_source_document": row.get("rfi_id"),
+                })
+            
+            if st.button("→ Back to open RFIs", key=f"rfi_back_open_{row['rfi_id']}"):
+                set_page_filters("rfis", {"status_filter": "Open"})
+                st.rerun()
 def _render_email_draft(row: dict) -> None:
     if row["status"] == RfiStatus.CLOSED.value:
         return
@@ -405,6 +430,16 @@ def _render_detail(project_id: str, rows: list[dict], key: str) -> None:
     row = next(r for r in rows if r["rfi_id"] == picked)
     with st.container(border=True):
         _render_panel_title("RFI detail", "Selected query, links, and close controls.")
+        from src.services import audit_service, links_service
+        related = links_service.related_items(project_id, "rfi", row["rfi_id"])
+        audit_count = len(audit_service.list_events(project_id, limit=500))
+        render_record_health_strip(
+            open_issue_count=len([r for r in related.get("defects", []) if r.get("status") != "Closed"]),
+            linked_doc_count=len(related.get("documents", [])),
+            linked_action_count=len(related.get("actions", [])),
+            audit_event_count=audit_count,
+        )
+        
         subject = row.get("title", row.get("rfi_id", ""))
         if _is_overdue(row.get("response_due_date"), row["status"]):
             st.markdown(
@@ -421,12 +456,27 @@ def _render_detail(project_id: str, rows: list[dict], key: str) -> None:
             status_badge(row["status"], _STATUS_KIND.get(row["status"], "info"))
             if row.get("is_overdue"):
                 status_badge("OVERDUE", "critical")
+        render_last_changed(
+            row.get("closed_date") or row.get("raised_date"),
+            row.get("closed_by") or row.get("raised_by"),
+        )
         col_due.write(f"**Due:** {_fmt_raw_date(row.get('response_due_date'))}")
+        
+        if row.get("status") not in ("Closed", "Answered") and not row.get("response_due_date"):
+            st.warning("⚠️ No response due date set. Set a due date to track this RFI in the Review Queue.")
+
         st.write(row.get("query_text") or "No query text recorded.")
         if row.get("related_equipment_tag"):
             st.caption(f"Equipment tag: `{row['related_equipment_tag']}`")
         if row.get("related_drawing_id"):
             st.caption(f"Drawing id: `{row['related_drawing_id']}`")
+
+        # Show the response summary note when closed
+        rfi_id = row["rfi_id"]
+        response_summary = st.session_state.get(f"rfi_response_{rfi_id}")
+        if response_summary:
+            st.info(f"**Response Summary:**\n{response_summary}")
+
         # Quick status chips — one-click transitions
         _rfi_status = row["status"]
         _rfi_id = row["rfi_id"]
@@ -475,6 +525,10 @@ def _render_detail(project_id: str, rows: list[dict], key: str) -> None:
         _render_email_draft(row)
         _render_status_update(project_id, row, key)
         _render_close_panel(project_id, row, key)
+
+        st.divider()
+        render_copy_summary("rfi", row)
+        render_ask_about_button("rfi", row["rfi_id"], row.get("title", "this RFI"))
 
 
 def _render_tab(project_id: str, rows: list[dict], key: str) -> None:
@@ -549,6 +603,11 @@ def render() -> None:
         key="rfis_status_chip",
     )
     set_page_filters("rfis", {"status_filter": status_filter})
+
+    if st.button("✕ Clear filters", key="rfis_clear_filters"):
+        st.session_state.pop("rfis_status_chip", None)
+        set_page_filters("rfis", {})
+        st.rerun()
 
     today = date.today()
     if status_filter == "All":

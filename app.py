@@ -32,7 +32,13 @@ from src.ui import (
     tender,
     timeline,
 )
-from src.ui._components import render_premium_overlay, render_sidebar, render_theme
+from src.ui._components import (
+    inject_compact_css,
+    navigate_with_prefill,
+    render_premium_overlay,
+    render_sidebar,
+    render_theme,
+)
 
 log = get_logger(__name__)
 
@@ -69,6 +75,7 @@ def main() -> None:
     apply_migrations()
 
     render_theme()
+    inject_compact_css()
     render_premium_overlay()
 
     from src.services import review_queue_service
@@ -100,6 +107,46 @@ def main() -> None:
         isinstance(current_nav, str) and current_nav.startswith("🔴 Review Queue")
     ):
         st.session_state["nav"] = badge_label
+
+    if project_id:
+        search_query = st.text_input(
+            "Search project",
+            key="_global_search_query",
+            placeholder="Search RFIs, defects, actions, documents, equipment...",
+            label_visibility="collapsed",
+        )
+        if search_query and len(search_query.strip()) >= 3:
+            from src.services import global_search_service
+
+            results = global_search_service.search(project_id, search_query)
+            if results:
+                cols = st.columns(min(len(results), 3))
+                for idx, result in enumerate(results[:6]):
+                    icon = {
+                        "rfi": "RFI",
+                        "defect": "DEF",
+                        "action": "ACT",
+                        "document": "DOC",
+                        "equipment_tag": "EQ",
+                    }.get(result.entity_type, "GO")
+                    with cols[idx % len(cols)]:
+                        if st.button(
+                            f"{icon} {result.title[:40]}",
+                            key=f"_gs_{result.entity_type}_{result.entity_id}",
+                            help=result.snippet,
+                            use_container_width=True,
+                        ):
+                            if result.prefill_key:
+                                navigate_with_prefill(
+                                    result.page,
+                                    result.prefill_key,
+                                    result.prefill_data,
+                                )
+                            else:
+                                st.session_state["_pending_nav"] = result.page
+                                st.rerun()
+            else:
+                st.caption("No results found.")
 
     choice = render_sidebar(nav_labels)
     if choice is None:

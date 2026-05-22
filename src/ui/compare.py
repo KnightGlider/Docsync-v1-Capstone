@@ -168,6 +168,30 @@ def _render_picker(project_id: str) -> None:
         format_func=lambda k: labels[k],
         key="cmp_right",
     )
+
+    left_vs = next((v for v in versions if v.version_id == left), None)
+    right_vs = next((v for v in versions if v.version_id == right), None)
+    if left_vs and right_vs:
+        left_doc_name = "Left Document"
+        right_doc_name = "Right Document"
+        try:
+            docs_list = register_service.list_documents(project_id)
+            for d in docs_list:
+                if d.document_id == left_vs.document_id:
+                    left_doc_name = d.filename
+                if d.document_id == right_vs.document_id:
+                    right_doc_name = d.filename
+        except Exception:
+            pass
+
+        c1, c2 = st.columns(2)
+        if c1.button(f"📄 Open {left_doc_name}", key="compare_open_left"):
+            from src.ui._components import navigate_with_prefill
+            navigate_with_prefill("Document Register", "register_prefill", {"document_id": left_vs.document_id})
+        if c2.button(f"📄 Open {right_doc_name}", key="compare_open_right"):
+            from src.ui._components import navigate_with_prefill
+            navigate_with_prefill("Document Register", "register_prefill", {"document_id": right_vs.document_id})
+
     include_text = st.checkbox("Include text diff", value=True, key="cmp_incl_text")
 
     run_col, hint_col = st.columns([1, 3])
@@ -217,6 +241,15 @@ def _render_result(project_id: str) -> None:
 
     compare_id = raw["compare_id"]
     summary = raw["summary"]
+
+    text_diff_status = summary.get("text_diff_status","")
+    if text_diff_status in ("SKIPPED","NO_TEXT"):
+        st.warning(
+            "⚠️ **Comparison based on extracted text only.** "
+            "Scanned PDFs, image-based drawings, or encrypted files may not have readable text. "
+            "Some changes may not be detected. Verify critical changes manually."
+        )
+
     st.markdown(
         """
         <div class="ds-section-title">
@@ -263,6 +296,19 @@ def _render_result(project_id: str) -> None:
     with right_col:
         _render_text_diff(summary, preview)
         _render_schedule_impact_panel(project_id, compare_id, summary, preview)
+
+    with st.expander("✅ Compare review checklist", expanded=False):
+        checklist_keys = [
+            ("cmp_chk_equipment", "Reviewed all equipment changes"),
+            ("cmp_chk_scope", "Reviewed scope/note changes"),
+            ("cmp_chk_actions", "Created actions for required changes"),
+            ("cmp_chk_exported", "Exported compare report"),
+        ]
+        for key, label in checklist_keys:
+            done = st.checkbox(label, key=key)
+        all_done = all(st.session_state.get(k, False) for k, _ in checklist_keys)
+        if all_done:
+            st.success("All review steps complete!")
 
     if st.button("Export HTML + CSV", type="primary", key="cmp_export"):
         try:
@@ -517,11 +563,17 @@ def _render_equipment_review(
         """,
         unsafe_allow_html=True,
     )
+    ignored_changes = st.session_state.get("compare_ignored_changes", {})
+
     rendered_rows = []
     for row in rows:
-        status_class = row["status_class"]
+        tag = row["equipment_tag"]
+        is_ignored = f"{tag}_airflow" in ignored_changes
+        status_class = "ignored" if is_ignored else row["status_class"]
+        status_label = "Ignored" if is_ignored else row["status_label"]
+        style_attr = " style='text-decoration: line-through; opacity: 0.6;'" if is_ignored else ""
         rendered_rows.append(
-            "<tr class='{status_class}'>"
+            "<tr class='{status_class}'{style_attr}>"
             "<td><strong>{tag}</strong></td>"
             "<td>{left}</td>"
             "<td>{right}</td>"
@@ -529,10 +581,11 @@ def _render_equipment_review(
             "<td>{comment}</td>"
             "</tr>".format(
                 status_class=status_class,
+                style_attr=style_attr,
                 tag=escape(row["equipment_tag"]),
                 left=escape(row["left_airflow"]),
                 right=escape(row["right_airflow"]),
-                status=escape(row["status_label"]),
+                status=escape(status_label),
                 comment=escape(row["comment"]),
             )
         )
@@ -557,6 +610,45 @@ def _render_equipment_review(
         """.format(rows="".join(rendered_rows)),
         unsafe_allow_html=True,
     )
+
+    if st.button("📥 Save extracted values for review", key="compare_save_eq_review"):
+        from src.ui._components import navigate_with_prefill
+        st.info("Extracted values are temporary. To permanently store them, upload the documents in Document Register and review the extracted facts.")
+        navigate_with_prefill("Equipment Document Search", "eqdoc_prefill", {})
+
+    # Render Ignore/Restore buttons for rows showing a change
+    change_rows = [r for r in rows if r.get("status_class") in {"changed", "needs-review"}]
+    if change_rows:
+        st.markdown("**Ignore/Restore Changes:**")
+        ignore_cols = st.columns(min(len(change_rows), 4))
+        for idx, row in enumerate(change_rows):
+            tag = row.get("equipment_tag")
+            if not tag:
+                continue
+            is_ignored = f"{tag}_airflow" in st.session_state.get("compare_ignored_changes", {})
+            with ignore_cols[idx % len(ignore_cols)]:
+                if is_ignored:
+                    if st.button(
+                        f"Restore {tag}",
+                        key=f"compare_restore_{tag}_airflow",
+                        use_container_width=True,
+                    ):
+                        ignored = st.session_state.get("compare_ignored_changes", {})
+                        ignored.pop(f"{tag}_airflow", None)
+                        st.session_state["compare_ignored_changes"] = ignored
+                        st.rerun()
+                else:
+                    from datetime import datetime
+                    if st.button(
+                        f"🚫 Ignore {tag}",
+                        key=f"compare_ignore_{tag}_airflow",
+                        help="Mark this change as reviewed and intentional",
+                        use_container_width=True,
+                    ):
+                        ignored = st.session_state.get("compare_ignored_changes", {})
+                        ignored[f"{tag}_airflow"] = {"note": "", "at": datetime.now().isoformat()}
+                        st.session_state["compare_ignored_changes"] = ignored
+                        st.rerun()
     jump_cols = st.columns(min(len(rows), 4))
     for idx, row in enumerate(rows):
         tag = row.get("equipment_tag")

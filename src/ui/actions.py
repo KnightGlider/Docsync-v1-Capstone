@@ -32,6 +32,10 @@ from src.ui._components import (
     navigate_with_prefill,
     set_page_filters,
     status_badge,
+    render_last_changed,
+    render_ask_about_button,
+    render_copy_summary,
+    render_record_health_strip,
 )
 from src.ui._pickers import person_picker
 
@@ -184,6 +188,27 @@ def _create_form(project_id: str) -> None:
             if st.button("Clear action draft fields", key="action_prefill_clear"):
                 st.session_state.pop("action_create_prefill", None)
                 st.rerun()
+        from datetime import timedelta
+        # Quick set buttons for creation
+        st.caption("Quick set due date:")
+        col_today, col_week, col_next = st.columns(3)
+        if col_today.button("Today", key="due_today_create"):
+            st.session_state["actions_create_has_due"] = True
+            st.session_state["actions_create_due_date"] = date.today()
+            st.rerun()
+        if col_week.button("This week", key="due_week_create"):
+            today = date.today()
+            days_to_friday = (4 - today.weekday()) % 7
+            st.session_state["actions_create_has_due"] = True
+            st.session_state["actions_create_due_date"] = today + timedelta(days=days_to_friday or 7)
+            st.rerun()
+        if col_next.button("Next week", key="due_next_create"):
+            today = date.today()
+            days_to_next_fri = (4 - today.weekday()) % 7 + 7
+            st.session_state["actions_create_has_due"] = True
+            st.session_state["actions_create_due_date"] = today + timedelta(days=days_to_next_fri)
+            st.rerun()
+
         with st.form("action_create_form", clear_on_submit=True):
             title = st.text_input(
                 "Title *",
@@ -235,9 +260,14 @@ def _create_form(project_id: str) -> None:
                     label="Assignee (optional)",
                     value=prefill.get("assignee", ""),
                 )
-            has_due = col_e.checkbox("Set due date", value=False)
+            has_due = col_e.checkbox("Set due date", key="actions_create_has_due")
             due_date = (
-                col_e.date_input("Due date", value=date.today(), format="DD/MM/YYYY")
+                col_e.date_input(
+                    "Due date",
+                    value=st.session_state.get("actions_create_due_date", date.today()),
+                    format="DD/MM/YYYY",
+                    key="actions_create_due_date"
+                )
                 if has_due
                 else None
             )
@@ -284,10 +314,14 @@ def _filters_toolbar() -> dict:
     if prefill.get("status_filter"):
         saved = {**saved, "status_filter": prefill["status_filter"]}
         set_page_filters("actions", saved)
-    show_mine = st.checkbox(
+    col_c1, col_c2, col_c3 = st.columns(3)
+    show_mine = col_c1.checkbox(
         f"Show only mine ({config.settings.default_actor})",
         key="actions_f_mine",
     )
+    f_no_owner = col_c2.checkbox("No owner assigned", key="actions_f_no_owner")
+    f_orphan = col_c3.checkbox("Not linked to anything", key="actions_f_orphan")
+
     col_status, col_priority, col_trade, col_assignee = st.columns(4)
     status_options = ("(any)", *_STATUS_OPTIONS)
     status_default = saved.get("status_filter", "(any)")
@@ -325,6 +359,13 @@ def _filters_toolbar() -> dict:
         horizontal=True,
         key="actions_source_chip",
     )
+
+    if st.button("✕ Clear filters", key="actions_clear_filters"):
+        for k in ["actions_f_mine", "actions_f_no_owner", "actions_f_orphan", "act_status_filter", "actions_f_priority", "actions_f_trade", "act_owner_filter", "actions_source_chip", "act_owner_filter_mine"]:
+            st.session_state.pop(k, None)
+        set_page_filters("actions", {})
+        st.rerun()
+
     set_page_filters(
         "actions",
         {
@@ -338,6 +379,8 @@ def _filters_toolbar() -> dict:
         "trade_filter": None if trade_filter == "(any)" else trade_filter,
         "assignee_filter": assignee_filter or None,
         "source_filter": source_filter,
+        "f_no_owner": f_no_owner,
+        "f_orphan": f_orphan,
     }
 
 
@@ -395,6 +438,17 @@ def _render_detail(project_id: str, rows: list[dict]) -> None:
     selected = next(r for r in rows if r["action_id"] == selected_id)
 
     with st.container(border=True):
+        from src.services import links_service, audit_service
+        related = links_service.related_items(project_id, "action", selected_id)
+        audit_count = len(audit_service.list_events(project_id, limit=500))
+        render_record_health_strip(
+            open_issue_count=len([r for r in related.get("defects",[]) if r.get("status") != "Closed"]),
+            linked_doc_count=len(related.get("documents",[])),
+            linked_action_count=len(related.get("actions",[])),
+            audit_event_count=audit_count,
+        )
+        st.divider()
+
         col_a, col_b = st.columns([1, 3])
         with col_a:
             status_badge(
@@ -430,6 +484,10 @@ def _render_detail(project_id: str, rows: list[dict]) -> None:
                 st.caption(" · ".join(meta_lines))
             if selected.get("notes"):
                 st.caption(f"Notes: {selected['notes']}")
+
+            render_last_changed(selected.get("due_date"), selected.get("assignee"))
+            render_ask_about_button("action", selected["action_id"], selected.get("title", "this action"))
+            render_copy_summary("action", selected)
 
         if selected.get("source_compare_id"):
             with st.expander("Origin: Compare result", expanded=False):
@@ -518,6 +576,15 @@ def _render_detail(project_id: str, rows: list[dict]) -> None:
                 },
             )
 
+        action_id = selected["action_id"]
+        st.divider()
+        if st.button("📅 Create timeline task from this action", key=f"action_to_timeline_{action_id}"):
+            navigate_with_prefill("Project Timeline", "timeline_prefill", {
+                "source_action_id": action_id,
+                "title": selected.get("title",""),
+                "priority": selected.get("priority","Medium"),
+            })
+
         _render_patch_panel(project_id, selected)
 
 
@@ -560,6 +627,37 @@ def _render_kanban(rows: list[dict]) -> None:
 
 
 def _render_patch_panel(project_id: str, row: dict) -> None:
+    action_id = row['action_id']
+    from datetime import timedelta
+    
+    existing_due = _date_from_iso(row.get("due_date"))
+    has_due_key = f"actions_patch_has_due_{action_id}"
+    due_key = f"actions_patch_due_{action_id}"
+    
+    if has_due_key not in st.session_state:
+        st.session_state[has_due_key] = existing_due is not None
+    if due_key not in st.session_state:
+        st.session_state[due_key] = existing_due or date.today()
+
+    st.caption("Quick set due date:")
+    col_today, col_week, col_next = st.columns(3)
+    if col_today.button("Today", key=f"due_today_{action_id}"):
+        st.session_state[has_due_key] = True
+        st.session_state[due_key] = date.today()
+        st.rerun()
+    if col_week.button("This week", key=f"due_week_{action_id}"):
+        today = date.today()
+        days_to_friday = (4 - today.weekday()) % 7
+        st.session_state[has_due_key] = True
+        st.session_state[due_key] = today + timedelta(days=days_to_friday or 7)
+        st.rerun()
+    if col_next.button("Next week", key=f"due_next_{action_id}"):
+        today = date.today()
+        days_to_next_fri = (4 - today.weekday()) % 7 + 7
+        st.session_state[has_due_key] = True
+        st.session_state[due_key] = today + timedelta(days=days_to_next_fri)
+        st.rerun()
+
     with st.form(f"actions_patch_form_{row['action_id']}"):
         _render_panel_title("Update", "Only changed fields are sent to the service.")
         col_a, col_b, col_c = st.columns(3)
@@ -591,18 +689,15 @@ def _render_patch_panel(project_id: str, row: dict) -> None:
             value=row.get("assignee") or "",
             key=f"actions_patch_assignee_{row['action_id']}",
         )
-        existing_due = _date_from_iso(row.get("due_date"))
         has_due = col_e.checkbox(
             "Has due date",
-            value=existing_due is not None,
-            key=f"actions_patch_has_due_{row['action_id']}",
+            key=has_due_key,
         )
         new_due = (
             col_e.date_input(
                 "Due date",
-                value=existing_due or date.today(),
                 format="DD/MM/YYYY",
-                key=f"actions_patch_due_{row['action_id']}",
+                key=due_key,
             )
             if has_due
             else None
@@ -658,6 +753,30 @@ def render() -> None:
     if project_id is None:
         return
 
+    prefill = st.session_state.pop("actions_prefill", {}) or {}
+    create_prefill = {}
+    for k, v in prefill.items():
+        norm_key = k[8:] if k.startswith("prefill_") else k
+        create_prefill[norm_key] = v
+        create_prefill[k] = v
+
+    if "title" not in create_prefill and "prefill_title" in prefill:
+        create_prefill["title"] = prefill["prefill_title"]
+    if "description" not in create_prefill and "prefill_description" in prefill:
+        create_prefill["description"] = prefill["prefill_description"]
+    if "priority" not in create_prefill and "prefill_priority" in prefill:
+        create_prefill["priority"] = prefill["prefill_priority"]
+    if "trade" not in create_prefill and "prefill_trade" in prefill:
+        create_prefill["trade"] = prefill["prefill_trade"]
+    if "assignee" not in create_prefill and "prefill_assignee" in prefill:
+        create_prefill["assignee"] = prefill["prefill_assignee"]
+
+    if create_prefill:
+        st.session_state["action_create_prefill"] = {
+            **st.session_state.get("action_create_prefill", {}),
+            **create_prefill,
+        }
+
     with st.container(border=True):
         _create_form(project_id)
 
@@ -665,6 +784,8 @@ def render() -> None:
         filters = _filters_toolbar()
 
     source_filter = filters.pop("source_filter", "All")
+    f_no_owner = filters.pop("f_no_owner", False)
+    f_orphan = filters.pop("f_orphan", False)
     rows = action_service.list(project_id, **filters)
     if source_filter == "From Compare":
         rows = [row for row in rows if row.get("source_compare_id")]
@@ -676,6 +797,10 @@ def render() -> None:
             for row in rows
             if not row.get("source_compare_id") and not row.get("source_document_id")
         ]
+    if f_no_owner:
+        rows = [row for row in rows if not row.get("assignee")]
+    if f_orphan:
+        rows = [row for row in rows if not row.get("source_compare_id") and not row.get("source_document_id")]
     _render_summary(rows)
     if not rows:
         st.info(

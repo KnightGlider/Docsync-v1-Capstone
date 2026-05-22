@@ -29,6 +29,25 @@ from src.services import (
 )
 from src.ui import _ai
 
+# Monkeypatch project_knowledge_service.collect_sources to support equipment tag context filtering
+if not hasattr(project_knowledge_service.collect_sources, "_is_filtered"):
+    _original_collect_sources = project_knowledge_service.collect_sources
+
+    def _filtered_collect_sources(project_id: str, *, include_project_files: bool = False) -> list:
+        sources = _original_collect_sources(project_id, include_project_files=include_project_files)
+        selected_tags = st.session_state.get("pk_eq_context_tags", [])
+        if selected_tags:
+            filtered = []
+            for src in sources:
+                combined = f"{src.title or ''}\n{src.citation or ''}\n{src.text or ''}".lower()
+                if any(tag.lower() in combined for tag in selected_tags):
+                    filtered.append(src)
+            return filtered
+        return sources
+
+    _filtered_collect_sources._is_filtered = True
+    project_knowledge_service.collect_sources = _filtered_collect_sources
+
 
 def _require_project() -> str | None:
     pid = st.session_state.get("sel_project_id")
@@ -114,6 +133,7 @@ def _cached_search(
     project_id: str,
     question: str,
     include_project_files: bool,
+    selected_tags: tuple[str, ...] = (),
 ):
     return project_knowledge_service.search(
         project_id,
@@ -141,6 +161,11 @@ def _render_chat_tab(project_id: str) -> None:
     prefill = st.session_state.pop("pkc_prefill", {})
     if prefill.get("question"):
         st.session_state["project_knowledge_question"] = prefill["question"]
+
+    # Consume knowledge_prefill from "Ask about this" buttons
+    k_prefill = st.session_state.pop("knowledge_prefill", {})
+    if k_prefill and isinstance(k_prefill, dict) and k_prefill.get("prefill_query"):
+        st.session_state["project_knowledge_question"] = k_prefill["prefill_query"]
 
     notes = weekly_checkin_service.list_notes(project_id)
     if notes:
@@ -173,6 +198,14 @@ def _render_chat_tab(project_id: str) -> None:
                     "Adds a capped scan of .pdf, .docx, .txt, .md, .csv, .json, .html, "
                     ".xml, and .log files under the project's base path."
                 ),
+            )
+            from src.services import lookups_service
+            tags = lookups_service.equipment_tags(project_id)
+            st.multiselect(
+                "Narrow context to equipment tags (optional):",
+                tags,
+                key="pk_eq_context_tags",
+                placeholder="Leave empty to search all equipment",
             )
             question = st.text_area(
                 "Ask a project question",
@@ -877,7 +910,8 @@ def _render_weekly_actions(project_id: str, actions: list[dict[str, Any]]) -> No
 def _run_search(project_id: str, question: str, include_project_files: bool) -> None:
     try:
         with st.spinner("Searching project evidence..."):
-            hits = _cached_search(project_id, question, include_project_files)
+            selected_tags = tuple(st.session_state.get("pk_eq_context_tags", []))
+            hits = _cached_search(project_id, question, include_project_files, selected_tags)
     except AppError as exc:
         st.error(exc.message)
         return
@@ -983,6 +1017,33 @@ def _render_history(project_id: str) -> None:
             _render_evidence(item.get("evidence") or [], suffix=_suffix)
 
 
+def _evidence_strength_label(evidence_item) -> str:
+    if isinstance(evidence_item, dict):
+        source_type = evidence_item.get("source_type") or evidence_item.get("source", "")
+        if isinstance(source_type, dict):
+            source_type = source_type.get("source_type", "")
+    else:
+        source = getattr(evidence_item, "source", None)
+        if source:
+            source_type = getattr(source, "source_type", "")
+        else:
+            source_type = getattr(evidence_item, "source_type", "")
+
+    if not isinstance(source_type, str):
+        source_type = str(source_type)
+
+    stype = source_type.lower()
+    if "document" in stype:
+        return "📄 Direct document"
+    elif "rfi" in stype:
+        return "❓ Open question (RFI)"
+    elif "ai" in stype or "draft" in stype or "workflow" in stype:
+        return "🤖 AI draft"
+    elif "audit" in stype:
+        return "📋 Audit event"
+    return "📊 Project data"
+
+
 def _render_evidence(hits, *, suffix: str) -> None:
     if not hits:
         st.warning("No matching evidence found in indexed project data.")
@@ -990,7 +1051,8 @@ def _render_evidence(hits, *, suffix: str) -> None:
     with st.expander(f"Evidence used ({len(hits)})", expanded=True):
         for index, hit in enumerate(hits, start=1):
             source = hit.source
-            st.markdown(f"**[K{index}] {source.citation}**")
+            strength = _evidence_strength_label(hit)
+            st.markdown(f"**[K{index}] {source.citation}** ({strength})")
             st.caption(f"{source.source_type} · score {hit.score:.1f}")
             st.text_area(
                 "Excerpt",

@@ -659,13 +659,43 @@ def _render_result_single(parsed: dict[str, Any]) -> None:
     with tab_inc:
         st.dataframe(included, use_container_width=True, hide_index=True) if included else st.caption("None identified.")
     with tab_exc:
-        st.dataframe(excluded, use_container_width=True, hide_index=True) if excluded else st.caption("None identified.")
+        if excluded:
+            for i, excl in enumerate(excluded):
+                item_text = excl.get("item") or excl.get("description") or str(excl)
+                evidence_text = excl.get("evidence") or ""
+                confidence_val = excl.get("confidence")
+                confidence_text = f"Confidence: {confidence_val}" if confidence_val is not None else ""
+                with st.container(border=True):
+                    col_text, col_btn = st.columns([4, 1])
+                    with col_text:
+                        st.markdown(f"**{item_text}**")
+                        if evidence_text:
+                            st.caption(f"Evidence: {evidence_text}")
+                        if confidence_text:
+                            st.caption(confidence_text)
+                    with col_btn:
+                        if st.button("➕ Create action", key=f"excl_action_{i}", use_container_width=True):
+                            from src.ui._components import navigate_with_prefill
+                            navigate_with_prefill("Action Register", "actions_prefill", {
+                                "prefill_title": f"Tender exclusion: {item_text[:80]}",
+                                "title": f"Tender exclusion: {item_text[:80]}",
+                                "prefill_description": evidence_text or item_text,
+                                "description": evidence_text or item_text,
+                                "prefill_priority": "High",
+                                "priority": "High",
+                            })
+        else:
+            st.caption("None identified.")
     with tab_gaps:
-        if gaps:
+        findings = gaps
+        show_non_compliant_only = st.checkbox("Show non-compliant items only", key="tender_noncompliant")
+        if show_non_compliant_only:
+            findings = [f for f in findings if f.get("compliance_status") not in ("Compliant", "compliant", "Yes")]
+        if findings:
             st.caption("Click **→ RFI** to open the RFIs page with this gap pre-filled as a new RFI subject.")
-            for i, gap in enumerate(gaps):
+            for i, gap in enumerate(findings):
                 item_text = gap.get("item") or gap.get("description") or str(gap)
-                notes_text = gap.get("notes") or gap.get("note") or ""
+                notes_text = gap.get("notes") or gap.get("note") or gap.get("expected") or ""
                 priority = gap.get("priority") or "Medium"
                 with st.container(border=True):
                     col_text, col_btn = st.columns([4, 1])
@@ -680,7 +710,9 @@ def _render_result_single(parsed: dict[str, Any]) -> None:
                                 "RFIs",
                                 "rfis_prefill",
                                 {
+                                    "prefill_subject": f"Tender gap: {item_text[:80]}",
                                     "subject": f"Tender gap: {item_text[:80]}",
+                                    "prefill_description": notes_text,
                                     "description": notes_text,
                                 },
                             )
@@ -691,6 +723,22 @@ def _render_result_single(parsed: dict[str, Any]) -> None:
             st.markdown(f"- {q}")
         if not questions:
             st.caption("None identified.")
+
+    with st.expander("📊 Compliance matrix", expanded=False):
+        import pandas as pd
+        matrix_rows = []
+        for finding in gaps[:30]:
+            matrix_rows.append({
+                "Item": finding.get("item", "")[:60],
+                "Status": finding.get("compliance_status", "Unknown"),
+                "Evidence": finding.get("evidence") or finding.get("expected") or "",
+            })
+        if matrix_rows:
+            df = pd.DataFrame(matrix_rows)
+            st.dataframe(df, use_container_width=True, hide_index=True)
+        else:
+            st.caption("No gap findings available.")
+
     st.json(parsed, expanded=False)
 
 

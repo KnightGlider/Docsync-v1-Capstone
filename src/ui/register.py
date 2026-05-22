@@ -645,7 +645,7 @@ def _build_filters(
     search = col_search.text_input(
         "Search title / filename", key="reg_search_box"
     )
-    col_placeholder, col_eq_tag = st.columns([2, 1])
+    col_placeholder, col_eq_tag, col_clear = st.columns([2, 1, 1])
     placeholder_pick = col_placeholder.selectbox(
         "Placeholder",
         ["(any)"] + [p.placeholder_id for p in placeholders],
@@ -657,6 +657,13 @@ def _build_filters(
         placeholder="e.g. AHU-L03",
         key="reg_eq_tag_filter",
     )
+    with col_clear:
+        st.markdown("<div style='height:28px'></div>", unsafe_allow_html=True)
+        if st.button("✕ Clear filters", key="register_clear_filters", use_container_width=True):
+            for k in ["reg_status_filter", "reg_discipline_filter", "reg_f_ai_priority", "reg_series_filter", "reg_search_box", "reg_f_placeholder", "reg_eq_tag_filter"]:
+                st.session_state.pop(k, None)
+            set_page_filters("register", {})
+            st.rerun()
     ai_priority = None
     if priority_pick == "Unranked":
         ai_priority = "__UNRANKED__"
@@ -935,6 +942,49 @@ def _render_register_table(
             unsafe_allow_html=True,
         )
         _render_file_viewer(chosen, f"det_{chosen.document_id}")
+        _render_document_contributions(chosen.document_id, project_id)
+
+
+def _render_document_contributions(document_id: str, project_id: str) -> None:
+    """Show which features are informed by this document."""
+    from src.services import register_service
+    try:
+        facts = register_service.list_equipment_facts_for_document(project_id, document_id)
+    except Exception:
+        facts = []
+    contributions = []
+    if facts:
+        contributions.append(f"⚙️ Equipment Document Search ({len(facts)} facts)")
+        contributions.append("🏷 Tag Reconciliation (as a source document)")
+        contributions.append("💬 Project Knowledge Chat (file text indexed)")
+    if not contributions:
+        contributions = ["Not yet indexed — upload and review to contribute data."]
+    with st.expander("📊 This document contributes to:", expanded=False):
+        for c in contributions:
+            st.write(f"  • {c}")
+
+
+def _render_revision_chain(doc, project_id: str) -> None:
+    """Show which documents this one supersedes or is superseded by."""
+    from src.services import register_service
+    family_id = getattr(doc, "family_id", None) or (doc.get("family_id") if isinstance(doc, dict) else None)
+    if not family_id:
+        return
+    try:
+        all_docs = register_service.list_documents(project_id)
+    except Exception:
+        return
+    same_family = [d for d in all_docs if (getattr(d,"family_id",None) or d.get("family_id")) == family_id]
+    if len(same_family) <= 1:
+        return
+    with st.expander("🔗 Revision chain", expanded=False):
+        for d in sorted(same_family, key=lambda x: getattr(x,"current_rev",None) or x.get("current_rev","") or ""):
+            fname = getattr(d,"filename",None) or d.get("filename","")
+            rev = getattr(d,"current_rev",None) or d.get("current_rev","")
+            status = getattr(d,"status",None) or d.get("status","")
+            status_val = status.value if hasattr(status, "value") else str(status)
+            marker = "← current" if status_val == "For Construction" else ("← superseded" if status_val == "Superseded" else "")
+            st.write(f"  • {fname} ({rev}) {marker}")
 
 
 def _render_detail_panel(
@@ -1003,6 +1053,7 @@ def _render_detail_panel(
     if equipment_count:
         status_badge(f"{equipment_count} equip.", "info")
     st.caption(f"Manual override: {'Yes' if doc.manual_override else 'No'}")
+    _render_revision_chain(doc, project_id)
     if prev_doc_id:
         if st.button(
             "Compare to previous revision",
@@ -1166,6 +1217,17 @@ def _render_detail_panel(
         elif st.button("Trash this document", key=f"{detail_key}_trash_btn"):
             st.session_state[intent_key] = True
             st.rerun()
+
+    if st.button("🔄 Re-index equipment facts", key=f"reindex_{doc.document_id}", help="Re-runs extraction and adds NEW facts. Existing reviewed/approved facts are not overwritten.", use_container_width=True):
+        from src.services import register_service
+        try:
+            register_service.refresh_equipment_facts_for_document(
+                project_id, doc.document_id, actor=config.settings.default_actor
+            )
+            st.success("Re-indexed. Review the new facts in the Equipment Facts section below.")
+            st.rerun()
+        except Exception as e:
+            st.error(f"Re-index failed: {e}")
 
     _render_equipment_in_file(project_id, doc)
     _render_document_analysis_panel(project_id, doc)
@@ -1335,7 +1397,43 @@ def _render_equipment_in_file(project_id: str, doc) -> None:
                 _mark_register_dirty(project_id, library=False)
                 st.rerun()
         return
-    editor_rows = _equipment_editor_rows(doc, facts)
+
+    from src.ui._components import render_save_status_badge
+    is_saved = st.session_state.get(f"facts_saved_{doc.document_id}", False)
+    render_save_status_badge(is_saved, is_draft=not is_saved)
+
+    rejected_key = f"rejected_tags_{doc.document_id}"
+    if rejected_key not in st.session_state:
+        st.session_state[rejected_key] = set()
+
+    filtered_facts = [f for f in facts if f.equipment_tag not in st.session_state[rejected_key]]
+
+    if not filtered_facts:
+        st.caption("All facts have been rejected.")
+        if st.button("Reset rejected facts", key=f"reset_rejected_{doc.document_id}", use_container_width=True):
+            st.session_state[rejected_key].clear()
+            st.rerun()
+        return
+
+    # Success redirect panel (R-1)
+    if is_saved:
+        st.success(f"✅ Saved equipment fact(s) for this document.")
+        c1, c2 = st.columns(2)
+        # Find first tag
+        first_saved_tag = next((f.equipment_tag for f in filtered_facts if f.equipment_tag), "")
+        if c1.button("View in Equipment Document Search", key=f"post_save_eq_search_{doc.document_id}", use_container_width=True):
+            from src.ui._components import navigate_with_prefill
+            navigate_with_prefill("Equipment Document Search", "eqdoc_prefill", {"equipment_tag": first_saved_tag})
+        if c2.button("Open Equipment 360", key=f"post_save_360_{doc.document_id}", use_container_width=True):
+            from src.ui._components import navigate_with_prefill
+            navigate_with_prefill("Equipment Document Search", "eqdoc_prefill", {"open_360": first_saved_tag})
+
+    # R-2: Save all / Reject low columns
+    col_save_all, col_reject_low = st.columns(2)
+    placeholder_save_all = col_save_all.empty()
+    placeholder_reject_low = col_reject_low.empty()
+
+    editor_rows = _equipment_editor_rows(doc, filtered_facts)
     equipment_count = len(editor_rows)
     conflict_count = len(
         [row for row in editor_rows if row.get("Attribute") not in {"mentioned", ""}]
@@ -1350,8 +1448,12 @@ def _render_equipment_in_file(project_id: str, doc) -> None:
         """,
         unsafe_allow_html=True,
     )
+
+    import pandas as _pd
+    editor_df = _pd.DataFrame(editor_rows)
+
     edited = st.data_editor(
-        editor_rows,
+        editor_df,
         use_container_width=True,
         hide_index=True,
         num_rows="dynamic",
@@ -1365,6 +1467,54 @@ def _render_equipment_in_file(project_id: str, doc) -> None:
             "Evidence": st.column_config.TextColumn("Evidence", width="large"),
         },
     )
+
+    # G-4: Unsaved changes state tracking
+    if edited is not None:
+        _edited_list = edited.to_dict("records") if isinstance(edited, _pd.DataFrame) else list(edited)
+        if _edited_list != editor_rows:
+            st.session_state["_has_unsaved_changes"] = True
+            st.session_state.pop(f"facts_saved_{doc.document_id}", None)
+
+    # R-2: Populate placeholder buttons
+    with placeholder_save_all:
+        if st.button("💾 Save all reviewed facts", key=f"save_all_facts_{doc.document_id}", use_container_width=True):
+            _edited_rows = edited.to_dict("records") if isinstance(edited, _pd.DataFrame) else list(edited)
+            payload = [
+                {
+                    "equipment_tag": row.get("Tag"),
+                    "equipment_type": row.get("Type"),
+                    "attribute": row.get("Attribute"),
+                    "value": row.get("Value"),
+                    "unit": row.get("Unit"),
+                    "evidence": row.get("Evidence"),
+                }
+                for row in _edited_rows
+            ]
+            try:
+                register_service.save_equipment_facts_for_document(
+                    project_id,
+                    doc.document_id,
+                    payload,
+                    actor=config.settings.default_actor,
+                )
+            except AppError as exc:
+                st.error(exc.message)
+            else:
+                st.session_state[f"facts_saved_{doc.document_id}"] = True
+                st.session_state["_has_unsaved_changes"] = False
+                _mark_register_dirty(project_id, library=False)
+                st.rerun()
+
+    with placeholder_reject_low:
+        if st.button("🗑 Reject all low-confidence facts", key=f"reject_low_{doc.document_id}", use_container_width=True):
+            low_conf_tags = {f.equipment_tag for f in facts if getattr(f, "confidence", 1.0) is not None and getattr(f, "confidence", 1.0) < 0.7}
+            if low_conf_tags:
+                st.session_state[rejected_key].update(low_conf_tags)
+                st.info(f"Removed {len(low_conf_tags)} low-confidence tag(s) from the review queue.")
+                st.rerun()
+            else:
+                st.info("No low-confidence facts to reject.")
+
     refresh_col, save_col = st.columns([1, 2])
     if refresh_col.button(
         "Re-index from file",
@@ -1389,9 +1539,6 @@ def _render_equipment_in_file(project_id: str, doc) -> None:
         key=f"equipment_facts_save_{doc.document_id}",
         use_container_width=True,
     ):
-        # st.data_editor returns a DataFrame when given a list of dicts;
-        # convert back to list-of-dicts so .get() works correctly.
-        import pandas as _pd
         _edited_rows = (
             edited.to_dict("records")
             if isinstance(edited, _pd.DataFrame)
@@ -1419,22 +1566,10 @@ def _render_equipment_in_file(project_id: str, doc) -> None:
         except AppError as exc:
             st.error(exc.message)
         else:
-            st.success("Reviewed equipment facts saved.")
+            st.session_state[f"facts_saved_{doc.document_id}"] = True
+            st.session_state["_has_unsaved_changes"] = False
             _mark_register_dirty(project_id, library=False)
-            first_saved_tag = next(
-                (r["equipment_tag"] for r in payload if r.get("equipment_tag")), None
-            )
-            if first_saved_tag and st.button(
-                "→ View in Equipment Document Search",
-                key=f"post_fact_save_jump_{doc.document_id}",
-            ):
-                navigate_with_prefill(
-                    "Equipment Document Search",
-                    "eqdoc_prefill",
-                    {"equipment_tag": first_saved_tag},
-                )
-            else:
-                st.rerun()
+            st.rerun()
 
 
 def _equipment_editor_rows(doc, facts) -> list[dict[str, Any]]:
@@ -1789,6 +1924,8 @@ def _prefill_action_from_gap(doc, row: Mapping[str, Any]) -> None:
 
 
 def render() -> None:
+    if st.session_state.get("_has_unsaved_changes"):
+        st.warning("⚠️ You have unsaved changes. Save before navigating away or your changes will be lost.")
     _render_page_header()
     project_id = _require_project()
     if not project_id:

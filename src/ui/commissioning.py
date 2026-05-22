@@ -25,7 +25,7 @@ import streamlit as st
 
 from src import config
 from src.domain.errors import AppError
-from src.ui._components import status_badge
+from src.ui._components import empty_state, status_badge
 from src.domain.models import (
     CommissioningPackRequest,
     DocumentFilters,
@@ -585,7 +585,11 @@ def _render_fill_tab(project_id: str) -> None:
                     st.error(e.message)
 
     if not sessions:
-        st.info("No fill sessions yet. Start one above.", icon="📋")
+        empty_state(
+            "Checklist",
+            "No commissioning sessions yet",
+            "Start from a built-in or custom ITP template using the controls above.",
+        )
         return
 
     # ---- Session list ----
@@ -678,27 +682,41 @@ def _render_fill_session(session_id: str) -> None:
 
     # Complete session button
     if sess["status"] == "draft":
-        btn_col, bulk_col = st.columns([1, 1])
-        if pend_c == 0 and btn_col.button("Mark session complete ✅", key=f"complete_{session_id}"):
-            comm_session_service.complete_session(session_id)
-            st.success("Session marked complete.")
-            st.rerun()
-        elif pend_c > 0:
-            st.caption(f"⏳ {pend_c} item(s) still pending — fill all items before completing.")
-        if pend_c > 0 and bulk_col.button(
-            f"Mark {pend_c} unanswered as N/A",
-            key=f"bulk_na_{session_id}",
-            help="Sets all pending checkpoints to N/A in one click.",
-        ):
-            pending_items = [i for i in items if not i.get("result_type")]
-            for item in pending_items:
-                comm_session_service.save_result(
-                    session_id=session_id,
-                    item_id=item["item_id"],
-                    result_type="N/A",
+        with st.expander("Review before completing session", expanded=pend_c == 0):
+            st.write(f"**{answered_items}/{total_items}** checkpoints answered.")
+            if pend_c:
+                st.warning(f"{pend_c} checkpoint(s) still pending.")
+            else:
+                st.success("All checkpoints have an answer.")
+            btn_col, bulk_col = st.columns([1, 1])
+            if pend_c == 0 and btn_col.button(
+                "Confirm and complete session",
+                key=f"complete_{session_id}",
+            ):
+                comm_session_service.complete_session(
+                    session_id,
+                    actor=config.settings.default_actor,
                 )
-            st.success(f"Marked {len(pending_items)} item(s) as N/A.")
-            st.rerun()
+                st.success("Session marked complete.")
+                st.rerun()
+            if pend_c > 0:
+                st.caption(
+                    f"{pend_c} item(s) still pending - fill all items before completing."
+                )
+                if bulk_col.button(
+                    f"Mark {pend_c} unanswered as N/A",
+                    key=f"bulk_na_{session_id}",
+                    help="Sets all pending checkpoints to N/A in one click.",
+                ):
+                    pending_items = [i for i in items if not i.get("result_type")]
+                    for item in pending_items:
+                        comm_session_service.save_result(
+                            session_id=session_id,
+                            item_id=item["item_id"],
+                            result_type="N/A",
+                        )
+                    st.success(f"Marked {len(pending_items)} item(s) as N/A.")
+                    st.rerun()
 
     # ---- Quick save all ----
     if sess["status"] == "draft" and items:

@@ -29,6 +29,14 @@ def show_tag_360(project_id: str, tag: str) -> None:
     actions = data.get("actions") or []
     compare_runs = data.get("compare_runs") or []
 
+    # Summary strip
+    cols = st.columns(5)
+    cols[0].metric("Canonical values", len(canonical))
+    cols[1].metric("Open conflicts", len([c for c in conflicts if c.get("status") == "open"]))
+    cols[2].metric("Open RFIs", len([r for r in rfis if r.get("status") != "Closed"]))
+    cols[3].metric("Open defects", len([d for d in defects if d.get("status") != "Closed"]))
+    cols[4].metric("Open actions", len([a for a in actions if a.get("status") not in ("Done", "Cancelled")]))
+
     # Header
     st.markdown(f"### `{tag}`")
     if canonical:

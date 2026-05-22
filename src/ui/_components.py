@@ -4847,6 +4847,7 @@ def render_sidebar(page_names: list[str] | None = None) -> str | None:
     """
     choice: str | None = None
     with st.sidebar:
+        inject_compact_css()
         st.markdown(
             """
             <div class="ds-brand-shell">
@@ -4951,7 +4952,418 @@ def render_sidebar(page_names: list[str] | None = None) -> str | None:
             st.session_state["ds_theme_mode"] = "light" if _mode == "dark" else "dark"
             st.rerun()
 
+        render_density_toggle()
+        _render_whats_new_bell()
+
         from src.ui._chat_bubble import render_chat_bubble
 
         render_chat_bubble(st.session_state.get("sel_project_id"))
     return choice
+
+
+def _render_whats_new_bell() -> None:
+    """Render the Wave 2 what's-new bell in the sidebar."""
+    project_id = st.session_state.get("sel_project_id")
+    if not project_id:
+        return
+    from datetime import UTC, datetime, timedelta
+
+    from src import config
+    from src.services import whatsnew_service
+
+    actor = config.settings.default_actor
+    last_seen = whatsnew_service.last_seen(project_id, actor=actor)
+    if last_seen is None:
+        last_seen = (datetime.now(UTC) - timedelta(days=7)).strftime(
+            "%Y-%m-%dT%H:%M:%SZ"
+        )
+    news = whatsnew_service.get_whats_new(project_id, last_seen)
+    total = sum(len(items) for items in news.values())
+    label = f"What's new ({total})" if total else "What's new"
+    with st.expander(label, expanded=False):
+        if not news:
+            st.caption("Nothing new since your last visit.")
+        else:
+            for bucket, items in news.items():
+                st.caption(f"{bucket} ({len(items)})")
+                for item in items[:3]:
+                    summary = (
+                        item.get("subject")
+                        or item.get("title")
+                        or item.get("equipment_tag")
+                        or item.get("event_type")
+                        or "-"
+                    )
+                    st.write(f"- {summary}")
+        if st.button("Mark as seen", key="_bell_mark_seen"):
+            whatsnew_service.mark_seen(project_id, actor=actor)
+            st.rerun()
+
+
+# ---------------------------------------------------------------------------
+# Wave 2 QoL helpers
+# ---------------------------------------------------------------------------
+
+
+def empty_state(
+    icon: str,
+    heading: str,
+    body: str,
+    action_label: str | None = None,
+    action_fn=None,
+) -> None:
+    """Render a compact empty-state block with an optional action button."""
+    st.markdown(
+        f"""
+        <div style="text-align:center;padding:2.5rem 1rem;color:#6c757d">
+          <div style="font-size:2.5rem;margin-bottom:0.5rem">{icon}</div>
+          <div style="font-size:1.1rem;font-weight:600;color:#343a40;margin-bottom:0.4rem">{heading}</div>
+          <div style="font-size:0.9rem">{body}</div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+    if action_label and st.button(
+        action_label,
+        key=f"_empty_action_{heading[:20].replace(' ', '_')}",
+    ):
+        if action_fn:
+            action_fn()
+
+
+def push_nav_origin(
+    label: str,
+    page: str,
+    prefill_key: str | None,
+    prefill_data: dict | None,
+) -> None:
+    """Push a page onto a short back-navigation stack before navigating away."""
+    stack: list[dict] = st.session_state.get("_nav_stack", [])
+    stack.append(
+        {
+            "label": label,
+            "page": page,
+            "prefill_key": prefill_key,
+            "prefill_data": prefill_data or {},
+        }
+    )
+    st.session_state["_nav_stack"] = stack[-3:]
+
+
+def render_back_breadcrumb() -> None:
+    """Render a back button when a page was opened from another workflow."""
+    stack: list[dict] = st.session_state.get("_nav_stack", [])
+    if not stack:
+        return
+    last = stack[-1]
+    label = last.get("label", "Previous page")
+    if st.button(f"<- Back to {label}", key="_back_breadcrumb_btn"):
+        stack.pop()
+        st.session_state["_nav_stack"] = stack
+        if last.get("prefill_key") and last.get("prefill_data"):
+            navigate_with_prefill(
+                last["page"],
+                last["prefill_key"],
+                last["prefill_data"],
+            )
+        else:
+            st.session_state["_pending_nav"] = last["page"]
+            st.rerun()
+
+
+def push_undo(label: str, undo_fn) -> None:
+    """Store one short-lived undo callback for destructive status changes."""
+    import time
+
+    st.session_state["_undo_buffer"] = {
+        "label": label,
+        "fn": undo_fn,
+        "expires_at": time.time() + 60,
+    }
+
+
+def render_undo_toast() -> None:
+    """Render an undo banner for the current undo buffer, if it is still valid."""
+    import time
+
+    buf = st.session_state.get("_undo_buffer")
+    if not buf:
+        return
+    if time.time() > buf["expires_at"]:
+        st.session_state.pop("_undo_buffer", None)
+        return
+    col_msg, col_action = st.columns([5, 1])
+    col_msg.info(f"Last action: **{buf['label']}**")
+    if col_action.button("Undo", key="_undo_btn"):
+        try:
+            buf["fn"]()
+        except Exception:  # noqa: BLE001
+            pass
+        st.session_state.pop("_undo_buffer", None)
+        st.rerun()
+
+
+def render_saved_views_toolbar(
+    page_key: str,
+    project_id: str,
+    current_filters: dict,
+    on_load,
+) -> None:
+    """Render save/load controls for persisted filter views."""
+    from src import config
+    from src.services import saved_views_service
+
+    views = saved_views_service.list_views(project_id, page_key)
+    col_load, col_save = st.columns([2, 2])
+    if views:
+        options = {view.label: view for view in views}
+        choice = col_load.selectbox(
+            "Load saved view",
+            ["-"] + list(options.keys()),
+            key=f"_sv_load_{page_key}",
+            label_visibility="collapsed",
+        )
+        if choice != "-":
+            on_load(options[choice].filters)
+    with col_save.expander("Save current filters"):
+        label = st.text_input(
+            "View name",
+            key=f"_sv_label_{page_key}",
+            placeholder="e.g. High priority open",
+        )
+        if st.button("Save", key=f"_sv_save_{page_key}") and label.strip():
+            try:
+                saved_views_service.save_view(
+                    project_id,
+                    page_key,
+                    label.strip(),
+                    current_filters,
+                    actor=config.settings.default_actor,
+                )
+            except ValueError as exc:
+                st.error(str(exc))
+            else:
+                st.success("View saved.")
+                st.rerun()
+
+
+def inject_compact_css() -> None:
+    """Inject compact-density CSS when compact mode is enabled."""
+    if not st.session_state.get("_compact_mode"):
+        return
+    st.markdown(
+        """
+        <style>
+        .block-container { padding-top: 0.5rem !important; padding-bottom: 0.5rem !important; }
+        [data-testid="stVerticalBlock"] > div { gap: 0.35rem !important; }
+        [data-testid="stMetricValue"] { font-size: 1.3rem !important; }
+        [data-testid="stMetricLabel"] { font-size: 0.72rem !important; }
+        .stExpander { margin-bottom: 0.3rem !important; }
+        </style>
+        """,
+        unsafe_allow_html=True,
+    )
+
+
+def render_density_toggle() -> None:
+    """Render the compact-mode toggle for sidebar use."""
+    st.sidebar.checkbox(
+        "Compact view",
+        key="_compact_mode",
+        help="Reduce padding for tablet and phone use.",
+    )
+
+
+def render_related_items_panel(
+    project_id: str,
+    entity_type: str,
+    entity_id: str,
+) -> None:
+    """Render the Wave 2 related-items panel for a selected record."""
+    with st.expander("Related items", expanded=False):
+        from src.services import links_service
+
+        related = links_service.related_items(project_id, entity_type, entity_id)
+        any_found = False
+
+        if related.get("rfis"):
+            any_found = True
+            st.caption("RFIs")
+            for row in related["rfis"]:
+                cols = st.columns([4, 1])
+                cols[0].write(f"{row.get('subject', '')[:80]} - {row.get('status', '')}")
+                if cols[1].button("Open", key=f"_rel_rfi_{row['rfi_id']}"):
+                    navigate_with_prefill(
+                        "RFIs",
+                        "rfis_prefill",
+                        {"entity_id": row["rfi_id"], "status_filter": "All"},
+                    )
+
+        if related.get("defects"):
+            any_found = True
+            st.caption("Defects")
+            for row in related["defects"]:
+                cols = st.columns([4, 1])
+                cols[0].write(f"{row.get('description', '')[:80]} - {row.get('status', '')}")
+                if cols[1].button("Open", key=f"_rel_defect_{row['defect_id']}"):
+                    navigate_with_prefill(
+                        "Defects",
+                        "defects_prefill",
+                        {"entity_id": row["defect_id"], "status_filter": "All"},
+                    )
+
+        if related.get("actions"):
+            any_found = True
+            st.caption("Actions")
+            for row in related["actions"]:
+                cols = st.columns([4, 1])
+                cols[0].write(f"{row.get('title', '')[:80]} - {row.get('status', '')}")
+                if cols[1].button("Open", key=f"_rel_action_{row['action_id']}"):
+                    navigate_with_prefill(
+                        "Action Register",
+                        "actions_prefill",
+                        {"entity_id": row["action_id"]},
+                    )
+
+        if related.get("documents"):
+            any_found = True
+            st.caption("Documents")
+            for row in related["documents"]:
+                cols = st.columns([4, 1])
+                cols[0].write(f"{row.get('filename', '')[:80]} - {row.get('status', '')}")
+                if cols[1].button("Open", key=f"_rel_doc_{row['document_id']}"):
+                    navigate_with_prefill(
+                        "Document Register",
+                        "register_prefill",
+                        {"document_id": row["document_id"]},
+                    )
+
+        if related.get("equipment_tags"):
+            any_found = True
+            st.caption("Equipment tags")
+            for row in related["equipment_tags"]:
+                tag = row.get("equipment_tag", "")
+                cols = st.columns([4, 1])
+                cols[0].write(tag)
+                if cols[1].button("Open", key=f"_rel_tag_{tag}"):
+                    navigate_with_prefill(
+                        "Equipment Document Search",
+                        "eqdoc_prefill",
+                        {"equipment_tag": tag},
+                    )
+
+        if not any_found:
+            st.caption("No related items found.")
+
+
+def render_save_status_badge(is_saved: bool, is_draft: bool = False) -> None:
+    """Render a small inline status chip: Saved (green) | Draft only (amber) | Not saved (red)."""
+    if is_saved:
+        st.markdown(
+            "<span style='background:#d4edda;color:#155724;padding:2px 8px;border-radius:4px;font-size:0.78rem;font-weight:600'>✓ Saved</span>",
+            unsafe_allow_html=True,
+        )
+    elif is_draft:
+        st.markdown(
+            "<span style='background:#fff3cd;color:#856404;padding:2px 8px;border-radius:4px;font-size:0.78rem;font-weight:600'>⚠ Draft only</span>",
+            unsafe_allow_html=True,
+        )
+    else:
+        st.markdown(
+            "<span style='background:#f8d7da;color:#721c24;padding:2px 8px;border-radius:4px;font-size:0.78rem;font-weight:600'>✗ Not saved</span>",
+            unsafe_allow_html=True,
+        )
+
+
+def render_last_changed(changed_at: str | None, changed_by: str | None) -> None:
+    """Render a muted 'Last changed by X at Y' caption. Safe if either is None."""
+    if not changed_at and not changed_by:
+        return
+    parts = []
+    if changed_by:
+        parts.append(f"by **{changed_by}**")
+    if changed_at:
+        # Show date only — strip time portion for readability
+        date_part = changed_at[:10] if changed_at else ""
+        parts.append(f"on {date_part}")
+    st.caption(f"Last changed {' '.join(parts)}")
+
+
+def render_copy_summary(entity_type: str, row: dict) -> None:
+    """Show a collapsible 'Copy summary' block as a selectable text area."""
+    def _val(obj, key, default=""):
+        if isinstance(obj, dict):
+            val = obj.get(key, default)
+        else:
+            val = getattr(obj, key, default)
+        return val if val is not None else default
+
+    with st.expander("📋 Copy summary", expanded=False):
+        if entity_type == "rfi":
+            text = (
+                f"RFI: {_val(row, 'title')}\n"
+                f"Status: {_val(row, 'status')}\n"
+                f"Raised: {_val(row, 'raised_date')} by {_val(row, 'raised_by')}\n"
+                f"Due: {_val(row, 'due_date')}\n"
+            )
+        elif entity_type == "defect":
+            text = (
+                f"Defect: {_val(row, 'description')[:120]}\n"
+                f"Severity: {_val(row, 'severity')} | Status: {_val(row, 'status')}\n"
+                f"Location: {_val(row, 'location')} | Tag: {_val(row, 'equipment_tag')}\n"
+                f"Raised: {_val(row, 'raised_date')} | Target close: {_val(row, 'target_close_date')}\n"
+            )
+        elif entity_type == "action":
+            text = (
+                f"Action: {_val(row, 'title')}\n"
+                f"Priority: {_val(row, 'priority')} | Status: {_val(row, 'status')}\n"
+                f"Assignee: {_val(row, 'assignee')} | Due: {_val(row, 'due_date')}\n"
+                f"Description: {_val(row, 'description')[:120]}\n"
+            )
+        else:
+            text = str(row)
+        st.code(text, language=None)
+
+
+
+_SOURCE_LABELS = {
+    "manual": ("Manual entry", "#6c757d"),
+    "register": ("Register fact", "#0d6efd"),
+    "ai_draft": ("AI draft", "#fd7e14"),
+    "compare": ("Compare", "#6f42c1"),
+    "tag_reconciliation": ("Tag reconciliation", "#198754"),
+    "canonical": ("Canonical", "#0dcaf0"),
+}
+
+
+def render_source_label(source: str) -> None:
+    """Render a small coloured pill showing data provenance."""
+    label, color = _SOURCE_LABELS.get(source, ("Unknown", "#6c757d"))
+    st.markdown(
+        f"<span style='background:{color}22;color:{color};padding:1px 6px;border-radius:3px;font-size:0.72rem;border:1px solid {color}44'>{label}</span>",
+        unsafe_allow_html=True,
+    )
+
+
+def render_record_health_strip(
+    open_issue_count: int,
+    linked_doc_count: int,
+    linked_action_count: int,
+    audit_event_count: int,
+) -> None:
+    """Compact one-line health strip for a record detail panel."""
+    cols = st.columns(4)
+    cols[0].metric("Open issues", open_issue_count)
+    cols[1].metric("Linked docs", linked_doc_count)
+    cols[2].metric("Linked actions", linked_action_count)
+    cols[3].metric("Audit events", audit_event_count)
+
+
+def render_ask_about_button(entity_type: str, entity_id: str, label: str) -> None:
+    """Render a small 'Ask about this' button that navigates to Knowledge Chat."""
+    if st.button(f"💬 Ask about this", key=f"ask_{entity_type}_{entity_id}", help="Open Knowledge Chat about this record"):
+        navigate_with_prefill("Project Knowledge", "knowledge_prefill", {
+            "prefill_query": f"Tell me about {label}",
+            "prefill_context": f"{entity_type}:{entity_id}",
+        })
+

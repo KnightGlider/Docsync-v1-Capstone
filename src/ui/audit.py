@@ -68,6 +68,44 @@ _APPROVAL_TYPES = [
 _ROLLBACK_TYPES = [EventType.ROLLBACK.value]
 
 
+_FRIENDLY_SUMMARIES = {
+    "rfi_create": lambda p: f"RFI created: {p.get('title','') or p.get('rfi_id','')}",
+    "rfi_patch": lambda p: f"RFI updated: status → {p.get('new_status','')}",
+    "defect_create": lambda p: f"Defect logged: {str(p.get('description',''))[:60]}",
+    "defect_patch": lambda p: f"Defect updated: status → {p.get('new_status','')}",
+    "action_create": lambda p: f"Action created: {p.get('title','')}",
+    "action_patch": lambda p: f"Action updated: {', '.join(p.get('changes',[]))}",
+    "document_upload": lambda p: f"Document uploaded: {p.get('filename','')}",
+    "equipment_canonical_set": lambda p: f"Canonical value set: {p.get('equipment_tag','')} {p.get('attribute','')} = {p.get('value','')}",
+    "tag_approve": lambda p: f"Tag reconciliation approved: {p.get('approved_count','')} mappings",
+    "compare_run": lambda p: f"Revision compare run",
+    "ai_assist": lambda p: f"AI assisted: {p.get('task','')} ({p.get('model','')})",
+    "rollback": lambda p: f"Rollback: {p.get('event_type','')} event {p.get('target_audit_id','')}",
+}
+
+
+def _friendly_summary(event_type: str, payload: dict) -> str:
+    fn = _FRIENDLY_SUMMARIES.get(event_type)
+    if fn:
+        try:
+            return fn(payload)
+        except Exception:
+            pass
+    return event_type.replace("_", " ").title()
+
+
+def _sanitise_payload_display(payload_str: str) -> str:
+    """Replace absolute file paths with relative equivalents for display."""
+    # First, handle double backslashes (JSON string style)
+    cleaned = re.sub(r'[A-Za-z]:\\\\+(?:[^"\\]+\\\\+)*(data|outputs|uploads)\\\\+', r'<project>\\\\\1\\\\', payload_str)
+    # Second, handle single backslashes (raw/display string style)
+    cleaned = re.sub(r'[A-Za-z]:\\+(?:[^"\\]+\\+)*(data|outputs|uploads)\\+', r'<project>\\\1\\', cleaned)
+    # Third, handle Unix style
+    cleaned = re.sub(r'/home/[^/]+/[^"]+/(data|outputs|uploads)/', r'<project>/\1/', cleaned)
+    return cleaned
+
+
+
 def _render_page_header() -> None:
     st.markdown(
         """
@@ -245,6 +283,19 @@ def _filters_toolbar() -> dict:
             occurred_before = datetime.combine(
                 date_to, datetime.max.time(), tzinfo=UTC
             )
+    if st.button("✕ Clear filters", key="audit_clear_filters"):
+        for k in (
+            "audit_event_type_filter",
+            "audit_f_actor",
+            "audit_date_from",
+            "audit_date_to",
+            "audit_f_use_range",
+        ):
+            st.session_state.pop(k, None)
+        from src.ui._components import set_page_filters
+        set_page_filters("audit", {})
+        st.rerun()
+
     return {
         "event_types": selected_types or None,
         "actor": actor or None,
@@ -370,15 +421,33 @@ def render() -> None:
             use_container_width=True,
             hide_index=True,
         )
-        csv_data = df.drop(columns=["_audit_id"]).to_csv(index=False)
-        st.download_button(
-            "⬇ Export CSV",
-            data=csv_data,
-            file_name="audit_export.csv",
-            mime="text/csv",
-            key="audit_csv_export",
-            use_container_width=False,
-        )
+        if st.button("📥 Export filtered events as CSV", key="audit_export_csv"):
+            import pandas as pd
+            import io
+            rows_to_export = []
+            for e in events:
+                occurred_str = ""
+                if e.occurred_at:
+                    if hasattr(e.occurred_at, "isoformat"):
+                        occurred_str = e.occurred_at.isoformat()
+                    else:
+                        occurred_str = str(e.occurred_at)
+                rows_to_export.append({
+                    "occurred_at": occurred_str,
+                    "event_type": e.event_type or "",
+                    "actor": e.actor or "",
+                    "summary": _friendly_summary(e.event_type or "", e.payload or {}),
+                })
+            df_export = pd.DataFrame(rows_to_export)
+            csv_buf = io.StringIO()
+            df_export.to_csv(csv_buf, index=False)
+            st.download_button(
+                "Download CSV",
+                data=csv_buf.getvalue(),
+                file_name=f"audit_{project_id}_{date.today().isoformat()}.csv",
+                mime="text/csv",
+                key="audit_download_csv",
+            )
 
     ai_col, detail_col = st.columns([1, 1])
     with ai_col:
@@ -439,6 +508,8 @@ def render() -> None:
                     icon="ℹ️",
                 )
                 return
+            summary_str = _friendly_summary(chosen.event_type or "", chosen.payload or {})
+            st.markdown(f"**{summary_str}**")
             with st.expander("Payload", expanded=True):
                 payload = chosen.payload or {}
                 display_payload = _payload_for_display(payload)
@@ -449,14 +520,15 @@ def render() -> None:
                     summary = _ai_context_summary(payload)
                     if summary:
                         st.info(summary)
-                    st.code(json.dumps(display_payload, indent=2, default=str), language="json")
+                    payload_str = json.dumps(display_payload, indent=2, default=str)
+                    st.code(_sanitise_payload_display(payload_str), language="json")
                 elif before is not None or after is not None:
                     all_keys = sorted(set(before or {}) | set(after or {}))
                     diff_rows = [
                         {
                             "Field": k,
-                            "Before": str((before or {}).get(k, "—")),
-                            "After": str((after or {}).get(k, "—")),
+                            "Before": _sanitise_payload_display(str((before or {}).get(k, "—"))),
+                            "After": _sanitise_payload_display(str((after or {}).get(k, "—"))),
                         }
                         for k in all_keys
                     ]
@@ -464,9 +536,11 @@ def render() -> None:
                     extra = {k: v for k, v in display_payload.items() if k not in ("before", "after")}
                     if extra:
                         with st.expander("Other fields"):
-                            st.code(json.dumps(extra, indent=2, default=str), language="json")
+                            extra_str = json.dumps(extra, indent=2, default=str)
+                            st.code(_sanitise_payload_display(extra_str), language="json")
                 else:
-                    st.code(json.dumps(display_payload, indent=2, default=str), language="json")
+                    payload_str = json.dumps(display_payload, indent=2, default=str)
+                    st.code(_sanitise_payload_display(payload_str), language="json")
 
                 st.caption(
                     f"audit_id `{chosen.audit_id}` · "

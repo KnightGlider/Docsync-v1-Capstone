@@ -7,7 +7,7 @@ from datetime import date
 import streamlit as st
 
 from src.services import review_queue_service
-from src.ui._components import navigate_with_prefill, status_badge
+from src.ui._components import empty_state, navigate_with_prefill, push_nav_origin, status_badge
 
 
 def _require_project() -> str | None:
@@ -126,7 +126,11 @@ def render() -> None:
     items = _filter_hidden_items(items, project_id)
 
     if not items:
-        st.success("Nothing needs attention right now. All clear.", icon="✅")
+        empty_state(
+            "OK",
+            "Nothing needs attention",
+            "All RFIs, defects, actions, and equipment conflicts are clear.",
+        )
         return
 
     triage_mode = st.checkbox(
@@ -220,6 +224,7 @@ def _render_group(
                         _prefill_data = {"entity_id": item["entity_id"]}
                         if category in ("RFI", "Defect"):
                             _prefill_data["status_filter"] = "All"
+                    push_nav_origin("Review Queue", "Review Queue", None, None)
                     navigate_with_prefill(item["jump_page"], _prefill_key, _prefill_data)
                 with action_cols[1]:
                     with st.popover("Dismiss"):

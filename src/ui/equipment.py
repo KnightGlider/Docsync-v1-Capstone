@@ -223,7 +223,23 @@ def _toolbar(current: list[EquipmentItem]) -> None:
     col_note.caption("Required column: `tag`. Header matching is case-insensitive.")
 
 
-def _import_csv_panel(project_id: str) -> None:
+def _render_tag_normalisation_preview(df: pd.DataFrame) -> None:
+    """Show a preview of tag normalisation changes before import."""
+    from rapidfuzz import fuzz
+    issues = []
+    for tag in df["tag"].dropna():
+        # Check for common issues: lowercase, spaces, mixed separators
+        normalised = tag.strip().upper().replace(" ", "-")
+        if normalised != tag:
+            issues.append({"Original": tag, "Normalised": normalised})
+    if not issues:
+        return
+    st.warning(f"⚠️ {len(issues)} tag(s) will be normalised on import:")
+    st.dataframe(issues[:20], use_container_width=True, hide_index=True)
+    st.caption("Tags are stored as entered. Normalisation is shown for reference only.")
+
+
+def _import_csv_panel(project_id: str, current: list[EquipmentItem]) -> None:
     with st.expander("Import equipment CSV", expanded=False):
         uploaded = st.file_uploader(
             "Choose a CSV file",
@@ -254,19 +270,34 @@ def _import_csv_panel(project_id: str) -> None:
                 "Unknown columns ignored: "
                 f"{', '.join(info['unknown_columns'])}"
             )
+
+        # E-3 tag normalisation preview
+        if items:
+            df_preview = pd.DataFrame([{"tag": item.tag} for item in items])
+            _render_tag_normalisation_preview(df_preview)
+
         if st.button(
             "Import these rows (upsert by tag)",
             type="primary",
             key="equip_csv_apply",
         ):
             try:
+                existing_tags = {item.tag for item in current}
+                inserted = sum(1 for item in items if item.tag.strip() not in existing_tags)
+                updated = sum(1 for item in items if item.tag.strip() in existing_tags)
+                skipped = len(info["bad_rows"])
+
                 touched = equipment_service.import_schedule(
                     project_id, items, actor=config.settings.default_actor
                 )
+                st.success(
+                    f"✅ Import complete: {inserted} created, {updated} updated, {skipped} skipped."
+                )
+                if info["unknown_columns"]:
+                    st.warning(f"Unknown columns ignored: {', '.join(info['unknown_columns'])}")
             except AppError as exc:
                 st.error(exc.message)
                 return
-            st.success(f"Imported {touched} row(s).")
             st.session_state.pop("equip_grid_df", None)
             st.rerun()
 
@@ -607,6 +638,44 @@ def _linked_records_panel(
             st.caption("No linked defects.")
 
 
+def _render_coverage_gaps(project_id: str) -> None:
+    """Cross-reference schedule tags against document facts to show coverage gaps."""
+    from src.services import equipment_service, register_service
+    from src.persistence.db import get_conn
+    import sqlalchemy as sa
+
+    with get_conn() as conn:
+        sched_tags = {r[0] for r in conn.execute(
+            sa.text("SELECT DISTINCT tag FROM equipment_schedule WHERE project_id=:pid AND tag IS NOT NULL"),
+            {"pid": project_id}
+        ).fetchall()}
+        doc_tags = {r[0] for r in conn.execute(
+            sa.text("SELECT DISTINCT equipment_tag FROM equipment_document_facts WHERE project_id=:pid AND equipment_tag IS NOT NULL"),
+            {"pid": project_id}
+        ).fetchall()}
+
+    in_sched_not_docs = sched_tags - doc_tags
+    in_docs_not_sched = doc_tags - sched_tags
+
+    with st.expander(f"📊 Coverage gaps ({len(in_sched_not_docs)+len(in_docs_not_sched)} items)", expanded=False):
+        if in_sched_not_docs:
+            st.markdown(f"**In schedule but not found in any document ({len(in_sched_not_docs)}):**")
+            st.write(", ".join(sorted(in_sched_not_docs)[:20]))
+            if st.button("Create action for missing documentation", key="eq_action_missing"):
+                from src.services import action_service
+                from src.domain.models import ActionCreate
+                from src import config
+                action_service.create(project_id, ActionCreate(
+                    title=f"Locate documents for {len(in_sched_not_docs)} unindexed equipment items",
+                    description=f"Equipment in schedule with no document evidence: {', '.join(sorted(in_sched_not_docs)[:10])}",
+                    priority="Medium",
+                ), actor=config.settings.default_actor)
+                st.success("Action created in Action Register.")
+        if in_docs_not_sched:
+            st.markdown(f"**Found in documents but not in schedule ({len(in_docs_not_sched)}):**")
+            st.write(", ".join(sorted(in_docs_not_sched)[:20]))
+
+
 def render() -> None:
     _render_page_header()
     project_id = _require_project()
@@ -627,7 +696,7 @@ def render() -> None:
             "Import, export, then review and save the editable schedule.",
         )
         _toolbar(current)
-        _import_csv_panel(project_id)
+        _import_csv_panel(project_id, current)
 
     _render_summary(current)
 
@@ -662,3 +731,4 @@ def render() -> None:
     if current:
         with st.container(border=True):
             _linked_records_panel(project_id, current, conflict_tags)
+    _render_coverage_gaps(project_id)

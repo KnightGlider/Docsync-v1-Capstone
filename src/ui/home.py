@@ -289,9 +289,88 @@ def _render_kpis(metrics: dict) -> None:
             navigate_with_prefill("Review Queue", "_home_rq_nav", {})
 
 
+def _render_whats_new_card(project_id: str) -> None:
+    """Render a 'What changed since yesterday?' summary card."""
+    from src.services import whatsnew_service
+    yesterday = (datetime.now(UTC) - timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    news = whatsnew_service.get_whats_new(project_id, yesterday)
+    if not news:
+        return
+    with st.expander("📰 What changed since yesterday?", expanded=True):
+        for bucket, items in news.items():
+            st.markdown(f"**{bucket}** — {len(items)} item(s)")
+            for item in items[:3]:
+                label = item.get("title") or item.get("subject") or item.get("rfi_id") or item.get("event_type","")
+                st.write(f"  • {label}")
+        if sum(len(v) for v in news.values()) > 9:
+            st.caption("Showing first 3 per category. Open individual pages to see all.")
+
+
+def _render_recently_touched_equipment(project_id: str) -> None:
+    """Show equipment tags recently involved in canonical sets or conflict scans."""
+    events = audit_service.list_events(project_id, event_types=["equipment_canonical_set"], limit=20)
+    tags_seen = []
+    for e in events:
+        tag = (e.get("payload") or {}).get("equipment_tag")
+        if tag and tag not in tags_seen:
+            tags_seen.append(tag)
+        if len(tags_seen) >= 6:
+            break
+    if not tags_seen:
+        return
+    st.markdown("**⚙️ Recently touched equipment**")
+    cols = st.columns(min(len(tags_seen), 3))
+    for i, tag in enumerate(tags_seen):
+        if cols[i % 3].button(tag, key=f"home_recent_eq_{tag}"):
+            navigate_with_prefill("Equipment Document Search", "eqdoc_prefill", {"equipment_tag": tag})
+
+
+def _render_data_freshness(project_id: str) -> None:
+    upload_events = audit_service.list_events(project_id, event_types=["document_upload"], limit=1)
+    import_events = audit_service.list_events(project_id, event_types=["equipment_import"], limit=1)
+    comm_events  = audit_service.list_events(project_id, event_types=["comm_session_complete"], limit=1)
+
+    def _age(events):
+        if not events:
+            return "Never"
+        ts = events[0].get("occurred_at","")[:10]
+        return ts or "Unknown"
+
+    st.markdown("**Data freshness**")
+    c1, c2, c3 = st.columns(3)
+    c1.caption(f"Last doc upload: {_age(upload_events)}")
+    c2.caption(f"Last schedule import: {_age(import_events)}")
+    c3.caption(f"Last commissioning: {_age(comm_events)}")
+
+
+def _render_setup_checklist(project_id: str, metrics: dict) -> None:
+    """Show a setup guide for projects with little data."""
+    # Only show if the project looks very new
+    if (metrics.get("documents",0) + metrics.get("rfis",0) + metrics.get("actions",0)) > 5:
+        return
+    with st.expander("🚀 Project setup checklist", expanded=True):
+        steps = [
+            (metrics.get("equipment_count",0) > 0, "Import equipment schedule", "Equipment Schedule", "equipment_prefill", {}),
+            (metrics.get("documents",0) > 0, "Upload first document", "Document Register", "register_prefill", {}),
+            (metrics.get("rfis",0) > 0, "Create first RFI", "RFIs", "rfis_prefill", {}),
+            (metrics.get("actions",0) > 0, "Create first action", "Action Register", "actions_prefill", {}),
+        ]
+        for i, (done, label, page, key, data) in enumerate(steps):
+            icon = "✅" if done else "⬜"
+            c1, c2 = st.columns([5, 1])
+            c1.write(f"{icon} {label}")
+            if not done:
+                if c2.button("Go", key=f"setup_step_{i}_{label.lower().replace(' ','_')}"):
+                    navigate_with_prefill(page, key, data)
+
+
 def _render_todays_priorities(project_id: str) -> None:
-    """Show a compact card with RFIs due today and critical open actions."""
-    today = date.today().isoformat()
+    """Show a compact card with RFIs and actions grouped by due date."""
+    today_str = date.today().isoformat()
+    try:
+        week_end = (date.today().replace(day=date.today().day + 7)).isoformat()
+    except ValueError:
+        week_end = (date.today() + timedelta(days=7)).isoformat()
 
     try:
         all_rfis = rfi_service.list(project_id)
@@ -299,36 +378,84 @@ def _render_todays_priorities(project_id: str) -> None:
     except Exception:  # noqa: BLE001
         return
 
-    rfis_due = [
-        r for r in all_rfis
-        if r.get("response_due_date") == today
-        and r.get("status") not in ("Closed", "Answered")
-    ]
-    actions_critical = [
-        a for a in all_actions
-        if a.get("priority") == "Critical"
-        and a.get("status") not in ("Done", "Closed")
-    ]
+    items = []
+    for r in all_rfis:
+        if r.get("status") not in ("Closed", "Answered"):
+            due = r.get("due_date") or r.get("response_due_date") or ""
+            items.append({
+                "type": "rfi",
+                "id": r["rfi_id"],
+                "title": r.get("title", ""),
+                "due_date": due,
+                "priority": "High",
+            })
+    for a in all_actions:
+        if a.get("status") not in ("Done", "Closed"):
+            due = a.get("due_date") or ""
+            items.append({
+                "type": "action",
+                "id": a["action_id"],
+                "title": a.get("title", ""),
+                "due_date": due,
+                "priority": a.get("priority", "Medium"),
+            })
 
-    total = len(rfis_due) + len(actions_critical)
+    if not items:
+        return
+
+    def _priority_score(x):
+        p = x["priority"]
+        if p == "Critical":
+            return 0
+        if p == "High":
+            return 1
+        if p == "Medium":
+            return 2
+        return 3
+
+    # Sort by priority, then by due date (empty due date last)
+    items.sort(key=lambda x: (_priority_score(x), x["due_date"] or "9999-12-31"))
+
+    due_today = []
+    due_week = []
+    upcoming = []
+
+    for item in items:
+        due = item["due_date"]
+        if not due:
+            upcoming.append(item)
+        elif due == today_str:
+            due_today.append(item)
+        elif due <= week_end:
+            due_week.append(item)
+        else:
+            upcoming.append(item)
+
+    total = len(due_today) + len(due_week) + len(upcoming)
     if total == 0:
         return
 
     with st.expander(f"Today's priorities — {total} item(s) need attention", expanded=True):
-        if rfis_due:
-            st.markdown("**RFIs due today:**")
-            for r in rfis_due[:5]:
+        groups = [
+            ("Due today", due_today),
+            ("Due this week", due_week),
+            ("Upcoming", upcoming)
+        ]
+        for group_label, group_items in groups:
+            if not group_items:
+                continue
+            st.caption(group_label)
+            for item in group_items[:5]:
                 col_a, col_b = st.columns([4, 1])
-                col_a.markdown(f"- {r.get('title', r.get('rfi_id', ''))}")
-                if col_b.button("Open", key=f"home_rfi_{r['rfi_id']}"):
-                    navigate_with_prefill("RFIs", "rfis_prefill", {"entity_id": r["rfi_id"]})
-        if actions_critical:
-            st.markdown("**Critical open actions:**")
-            for a in actions_critical[:5]:
-                col_a, col_b = st.columns([4, 1])
-                col_a.markdown(f"- {a.get('title', a.get('action_id', ''))}")
-                if col_b.button("Open", key=f"home_act_{a['action_id']}"):
-                    navigate_with_prefill("Action Register", "actions_prefill", {"entity_id": a["action_id"]})
+                badge = f"[{item['priority']}]" if item['priority'] != "Medium" else ""
+                col_a.markdown(f"- {badge} {item['type'].upper()}: {item['title']} (Due: {item['due_date'] or '—'})")
+                if item['type'] == "rfi":
+                    if col_b.button("Open", key=f"home_rfi_{item['id']}"):
+                        navigate_with_prefill("RFIs", "rfis_prefill", {"entity_id": item["id"]})
+                else:
+                    if col_b.button("Open", key=f"home_act_{item['id']}"):
+                        navigate_with_prefill("Action Register", "actions_prefill", {"entity_id": item["id"]})
+
 
 
 def _render_stale_warnings(project_id: str, metrics: dict) -> None:
@@ -597,7 +724,11 @@ def render() -> None:
     metrics = _collect_home_metrics(selected)
     metrics["attention_count"] = review_queue_service.count_attention_items(selected)
     _render_kpis(metrics)
+    _render_setup_checklist(selected, metrics)
+    _render_recently_touched_equipment(selected)
     _render_stale_warnings(selected, metrics)
+    _render_data_freshness(selected)
+    _render_whats_new_card(selected)
 
     if current is not None:
         report_md = _build_status_report(current, metrics)

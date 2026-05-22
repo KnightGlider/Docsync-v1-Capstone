@@ -176,22 +176,20 @@ def _render_summary(facts, raw_conflicts, open_conflict_count: int) -> None:
 
 
 def _render_canonical_panel(project_id: str, canonical_values) -> None:
-    """Show already-approved canonical values as a compact table."""
+    """Show already-approved canonical values as a compact list with metadata."""
     if not canonical_values:
         return
     st.markdown("#### ✅ Canonical (approved) values")
-    rows = [
-        {
-            "Tag": cv.equipment_tag,
-            "Attribute": cv.attribute,
-            "Value": f"{cv.value} {cv.unit or ''}".strip(),
-            "Set by": cv.set_by,
-            "Source doc": cv.source_filename or "—",
-            "Note": cv.source_note or "",
-        }
-        for cv in canonical_values
-    ]
-    st.dataframe(rows, use_container_width=True, hide_index=True)
+    from src.ui._components import render_last_changed
+    for cv in canonical_values:
+        with st.container(border=True):
+            col1, col2, col3 = st.columns([1, 1, 2])
+            col1.markdown(f"**{cv.equipment_tag}** · `{cv.attribute}`")
+            col2.markdown(f"**{cv.value} {cv.unit or ''}**")
+            with col3:
+                if cv.source_note:
+                    st.caption(f"Note: {cv.source_note}")
+                render_last_changed(str(cv.set_at), cv.set_by)
 
 
 def _render_open_conflicts_panel(
@@ -258,6 +256,7 @@ def _render_open_conflicts_panel(
                                 _count += 1
                         if _count:
                             st.success(f"Set {_count} canonical value(s) for {_btag}.")
+                            st.session_state["canonical_saved"] = True
                             st.rerun()
                         else:
                             st.warning("Enter at least one value above.")
@@ -268,6 +267,20 @@ def _render_open_conflicts_panel(
             options = value_lookup.get((tag, attr), [])
 
             st.markdown(f"**{escape(tag)}** · `{escape(attr)}`")
+            
+            # EQ-1: Explain conflicts via help expander
+            with st.expander(f"❓ Why is '{attr}' conflicting?", expanded=False):
+                conflict_facts = register_service.search_equipment_documents(project_id, equipment_tag=tag)
+                relevant_facts = [f for f in conflict_facts if f.attribute == attr]
+                st.write(
+                    f"**{tag}** has different **{attr}** values "
+                    f"across {len(relevant_facts)} source documents. "
+                    f"Each document reports a different value. "
+                    f"Set a canonical value below to resolve this conflict."
+                )
+                for f in relevant_facts:
+                    st.write(f"  • **{f.value}** {f.unit or ''} from `{f.filename}` rev {f.revision or '—'}")
+
             col_resolve, col_dismiss = st.columns([3, 1])
 
             with col_resolve:
@@ -304,6 +317,7 @@ def _render_open_conflicts_panel(
                                 actor=st.session_state.get("actor", "local_user"),
                             )
                             st.success(f"Canonical value set: {canon_value}")
+                            st.session_state["canonical_saved"] = True
                             st.rerun()
 
             with col_dismiss:
@@ -319,6 +333,26 @@ def _render_open_conflicts_panel(
                             actor=st.session_state.get("actor", "local_user"),
                         )
                         st.rerun()
+
+            # EQ-3: Accept latest revision value button
+            all_facts = register_service.search_equipment_documents(project_id, equipment_tag=tag)
+            relevant_facts = [f for f in all_facts if f.attribute == attr]
+            if relevant_facts:
+                latest = sorted(relevant_facts, key=lambda f: f.revision or "", reverse=True)[0]
+                if st.button(
+                    f"⚡ Accept latest: {latest.value} {latest.unit or ''} (from {latest.filename})",
+                    key=f"accept_latest_{conflict.conflict_id}"
+                ):
+                    from src import config
+                    canonical_equipment_service.set_canonical_value(
+                        project_id, tag, attr,
+                        latest.value, unit=latest.unit,
+                        source_fact_id=latest.fact_id,
+                        actor=config.settings.default_actor,
+                     )
+                    st.success("Canonical value set to latest revision.")
+                    st.session_state["canonical_saved"] = True
+                    st.rerun()
 
             numeric_options = [
                 (float(value.split()[0].replace(",", "")), fact_id)
@@ -343,6 +377,7 @@ def _render_open_conflicts_panel(
                         source_note="Preset: maximum observed value",
                         actor=st.session_state.get("actor", "local_user"),
                     )
+                    st.session_state["canonical_saved"] = True
                     st.rerun()
                 if preset_b.button(
                     "Set mean",
@@ -362,22 +397,21 @@ def _render_open_conflicts_panel(
                         source_note="Preset: mean observed value",
                         actor=st.session_state.get("actor", "local_user"),
                     )
+                    st.session_state["canonical_saved"] = True
                     st.rerun()
 
             st.divider()
-            if st.button(
-                "+ RFI about conflict",
-                key=f"eqdoc_rfi_{_tag_key(tag)}_{conflict.conflict_id}",
-            ):
-                navigate_with_prefill(
-                    "RFIs",
-                    "rfi_create_prefill",
-                    {
-                        "title": f"Conflicting values for {tag}",
-                        "query_text": f"Review conflicting {attr} values for {tag}.",
-                        "related_equipment_tag": tag,
-                    },
-                )
+            # EQ-5: RFI from conflict button
+            if st.button(f"📋 Create RFI for this conflict", key=f"rfi_from_conflict_{conflict.conflict_id}"):
+                from src.ui._components import navigate_with_prefill
+                navigate_with_prefill("RFIs", "rfis_prefill", {
+                    "prefill_subject": f"Confirm {conflict.attribute} value for {conflict.equipment_tag}",
+                    "prefill_description": (
+                        f"Conflicting values found for {conflict.equipment_tag} {conflict.attribute} "
+                        f"across documents. Please confirm the correct design value."
+                    ),
+                    "prefill_related_equipment_tag": conflict.equipment_tag,
+                })
 
 
 def _render_raw_conflicts(raw_conflicts: list[dict]) -> None:
@@ -449,7 +483,7 @@ def _render_set_canonical_form(project_id: str, facts) -> None:
                     source_note=note or None,
                     actor=st.session_state.get("actor", "local_user"),
                 )
-                st.success(f"Canonical value saved: {tag} · {attr} = {canon_value}")
+                st.session_state["canonical_saved"] = True
                 st.rerun()
 
 
@@ -457,6 +491,25 @@ def _extract_level(tag: str) -> str:
     """Extract the floor/zone segment from an equipment tag, e.g. FCU-BM-01 → BM."""
     parts = tag.split("-")
     return parts[1] if len(parts) >= 3 else "Other"
+
+
+def _render_evidence_cards(facts: list, project_id: str) -> None:
+    """Render side-by-side evidence cards for a tag's facts."""
+    if not facts:
+        return
+    st.markdown("**Evidence cards**")
+    cols = st.columns(min(len(facts), 3))
+    for i, fact in enumerate(facts[:6]):
+        with cols[i % 3]:
+            with st.container(border=True):
+                st.markdown(f"**{fact.attribute}**: {fact.value} {fact.unit or ''}")
+                st.caption(f"📄 {fact.filename or 'Unknown'}")
+                st.caption(f"Rev: {fact.revision or '—'}")
+                if fact.source_note:
+                    st.caption(f"Note: {fact.source_note[:60]}")
+                if st.button("📄 Open doc", key=f"open_doc_{fact.fact_id}", help=f"Open {fact.filename} in Document Register", use_container_width=True):
+                    from src.ui._components import navigate_with_prefill
+                    navigate_with_prefill("Document Register", "register_prefill", {"document_id": fact.document_id})
 
 
 def _render_document_groups(
@@ -467,6 +520,7 @@ def _render_document_groups(
     attribute_filter: set[str] | None = None,
     sort_by: str = "Tag",
     conflict_count_map: Mapping[str, int] | None = None,
+    layout: str = "Table",
 ) -> None:
     if not facts:
         st.info(
@@ -512,108 +566,135 @@ def _render_document_groups(
             f'<span class="ds-equip-chip">{len(all_attrs)} attr{"s" if len(all_attrs) != 1 else ""}</span>'
         )
 
-        card_parts = [
-            '<div class="ds-equip-tag-card">',
-            '  <div class="ds-equip-tag-header">',
-            f'    <div class="ds-equip-tag-name">{escape(tag)}</div>',
-            f'    <div class="ds-equip-tag-chips">{chip_html}</div>',
-            '  </div>',
-        ]
-
-        for _doc_id, rows in sorted(doc_map.items(), key=lambda x: x[1][0].filename or ""):
-            first = rows[0]
-            fname = escape(first.filename or "Unknown file")
-            series = escape(first.series_name or "Unfiled")
-            rev = escape(first.revision or "—")
-
-            # Source freshness badge based on document status
-            _doc_status = first.document_status or ""
-            if _doc_status == "Superseded":
-                _freshness_badge = (
-                    '<span style="background:#FEF3C7;color:#92400E;border:1px solid #F59E0B;'
-                    'border-radius:4px;padding:1px 6px;font-size:0.7rem;margin-left:6px">Superseded</span>'
-                )
-            elif _doc_status == "Void":
-                _freshness_badge = (
-                    '<span style="background:#FEE2E2;color:#991B1B;border:1px solid #EF4444;'
-                    'border-radius:4px;padding:1px 6px;font-size:0.7rem;margin-left:6px">Void</span>'
-                )
-            elif _doc_status in ("For Construction", "Issued"):
-                _freshness_badge = (
-                    '<span style="background:#D1FAE5;color:#065F46;border:1px solid #10B981;'
-                    'border-radius:4px;padding:1px 6px;font-size:0.7rem;margin-left:6px">Current</span>'
-                )
-            else:
-                _freshness_badge = ""
-
-            doc_icon = (
-                '<svg class="ds-equip-doc-icon" viewBox="0 0 16 16" fill="none">'
-                '<rect x="2" y="1" width="10" height="14" rx="1.5" stroke="currentColor" stroke-width="1.5"/>'
-                '<path d="M5 5h6M5 8h6M5 11h3" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/>'
-                "</svg>"
+        if layout == "Cards":
+            st.markdown(
+                f"""
+                <div class="ds-equip-tag-card" style="margin-bottom: 0.5rem; padding: 1rem; border-radius: 8px; border: 1px solid #D8E0EA;">
+                  <div class="ds-equip-tag-header">
+                    <div class="ds-equip-tag-name">{escape(tag)}</div>
+                    <div class="ds-equip-tag-chips">{chip_html}</div>
+                  </div>
+                </div>
+                """,
+                unsafe_allow_html=True,
             )
-
-            rows_html = ""
-            for f in rows:
-                val_str = escape(f"{f.value} {f.unit or ''}".strip())
-                canon = canonical_lookup.get((f.equipment_tag, f.attribute))
-                if canon:
-                    canon_str = escape(f"{canon.value} {canon.unit or ''}".strip())
-                    if canon.value.strip().upper() == f.value.strip().upper():
-                        canon_cell = f'<span class="ds-equip-canon ds-equip-canon--match">✓ {canon_str}</span>'
-                    else:
-                        canon_cell = f'<span class="ds-equip-canon ds-equip-canon--diff">⚠ {canon_str}</span>'
-                else:
-                    canon_cell = '<span class="ds-equip-canon ds-equip-canon--none">—</span>'
-
-                evid = escape(f.evidence or "")
-                conf_pct = f"{f.confidence:.0%}"
-                conf_cls = (
-                    "high" if f.confidence >= 0.85
-                    else ("med" if f.confidence >= 0.70 else "low")
-                )
-                mentioned_cls = " mentioned" if f.attribute == "mentioned" else ""
-
-                rows_html += (
-                    f'<tr class="ds-equip-fact-row{mentioned_cls}">'
-                    f'  <td class="ds-equip-fact-attr">{escape(f.attribute)}</td>'
-                    f'  <td class="ds-equip-fact-value">{val_str}</td>'
-                    f'  <td>{canon_cell}</td>'
-                    f'  <td class="ds-equip-fact-evidence" title="{evid}">{evid}</td>'
-                    f'  <td class="ds-equip-fact-conf ds-equip-conf--{conf_cls}">{conf_pct}</td>'
-                    f'</tr>'
-                )
-
-            card_parts += [
-                '  <div class="ds-equip-doc-row">',
-                '    <div class="ds-equip-doc-header">',
-                f'      {doc_icon}',
-                f'      <span class="ds-equip-doc-name" title="{fname}">{fname}</span>',
-                f'      <span class="ds-equip-doc-series">{series}</span>',
-                f'      <span class="ds-equip-doc-rev">Rev {rev}</span>{_freshness_badge}',
-                '    </div>',
-                '    <table class="ds-equip-fact-table">',
-                '      <colgroup>',
-                '        <col style="width:13%"><col style="width:12%">',
-                '        <col style="width:15%"><col style="width:53%"><col style="width:7%">',
-                '      </colgroup>',
-                '      <thead><tr>',
-                '        <th>Attribute</th><th>Value</th>',
-                '        <th>Canonical</th><th>Evidence</th><th>Conf.</th>',
-                '      </tr></thead>',
-                f'      <tbody>{rows_html}</tbody>',
-                '    </table>',
+            all_facts_for_tag = []
+            for rows in doc_map.values():
+                all_facts_for_tag.extend(rows)
+            _render_evidence_cards(all_facts_for_tag, project_id)
+        else:
+            card_parts = [
+                '<div class="ds-equip-tag-card">',
+                '  <div class="ds-equip-tag-header">',
+                f'    <div class="ds-equip-tag-name">{escape(tag)}</div>',
+                f'    <div class="ds-equip-tag-chips">{chip_html}</div>',
                 '  </div>',
             ]
 
-        card_parts.append("</div>")
-        st.markdown("\n".join(card_parts), unsafe_allow_html=True)
+            for _doc_id, rows in sorted(doc_map.items(), key=lambda x: x[1][0].filename or ""):
+                first = rows[0]
+                fname = escape(first.filename or "Unknown file")
+                series = escape(first.series_name or "Unfiled")
+                rev = escape(first.revision or "—")
+
+                # Source freshness badge based on document status
+                _doc_status = first.document_status or ""
+                if _doc_status == "Superseded":
+                    _freshness_badge = (
+                        '<span style="background:#FEF3C7;color:#92400E;border:1px solid #F59E0B;'
+                        'border-radius:4px;padding:1px 6px;font-size:0.7rem;margin-left:6px">Superseded</span>'
+                    )
+                elif _doc_status == "Void":
+                    _freshness_badge = (
+                        '<span style="background:#FEE2E2;color:#991B1B;border:1px solid #EF4444;'
+                        'border-radius:4px;padding:1px 6px;font-size:0.7rem;margin-left:6px">Void</span>'
+                    )
+                elif _doc_status in ("For Construction", "Issued"):
+                    _freshness_badge = (
+                        '<span style="background:#D1FAE5;color:#065F46;border:1px solid #10B981;'
+                        'border-radius:4px;padding:1px 6px;font-size:0.7rem;margin-left:6px">Current</span>'
+                    )
+                else:
+                    _freshness_badge = ""
+
+                doc_icon = (
+                    '<svg class="ds-equip-doc-icon" viewBox="0 0 16 16" fill="none">'
+                    '<rect x="2" y="1" width="10" height="14" rx="1.5" stroke="currentColor" stroke-width="1.5"/>'
+                    '<path d="M5 5h6M5 8h6M5 11h3" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/>'
+                    "</svg>"
+                )
+
+                rows_html = ""
+                for f in rows:
+                    val_str = escape(f"{f.value} {f.unit or ''}".strip())
+                    canon = canonical_lookup.get((f.equipment_tag, f.attribute))
+                    if canon:
+                        canon_str = escape(f"{canon.value} {canon.unit or ''}".strip())
+                        if canon.value.strip().upper() == f.value.strip().upper():
+                            canon_cell = f'<span class="ds-equip-canon ds-equip-canon--match">✓ {canon_str}</span>'
+                        else:
+                            canon_cell = f'<span class="ds-equip-canon ds-equip-canon--diff">⚠ {canon_str}</span>'
+                    else:
+                        canon_cell = '<span class="ds-equip-canon ds-equip-canon--none">—</span>'
+
+                    evid = escape(f.evidence or "")
+                    conf_pct = f"{f.confidence:.0%}"
+                    conf_cls = (
+                        "high" if f.confidence >= 0.85
+                        else ("med" if f.confidence >= 0.70 else "low")
+                    )
+                    mentioned_cls = " mentioned" if f.attribute == "mentioned" else ""
+
+                    rows_html += (
+                        f'<tr class="ds-equip-fact-row{mentioned_cls}">'
+                        f'  <td class="ds-equip-fact-attr">{escape(f.attribute)}</td>'
+                        f'  <td class="ds-equip-fact-value">{val_str}</td>'
+                        f'  <td>{canon_cell}</td>'
+                        f'  <td class="ds-equip-fact-evidence" title="{evid}">{evid}</td>'
+                        f'  <td class="ds-equip-fact-conf ds-equip-conf--{conf_cls}">{conf_pct}</td>'
+                        f'</tr>'
+                    )
+
+                card_parts += [
+                    '  <div class="ds-equip-doc-row">',
+                    '    <div class="ds-equip-doc-header">',
+                    f'      {doc_icon}',
+                    f'      <span class="ds-equip-doc-name" title="{fname}">{fname}</span>',
+                    f'      <span class="ds-equip-doc-series">{series}</span>',
+                    f'      <span class="ds-equip-doc-rev">Rev {rev}</span>{_freshness_badge}',
+                    '    </div>',
+                    '    <table class="ds-equip-fact-table">',
+                    '      <colgroup>',
+                    '        <col style="width:13%"><col style="width:12%">',
+                    '        <col style="width:15%"><col style="width:53%"><col style="width:7%">',
+                    '      </colgroup>',
+                    '      <thead><tr>',
+                    '        <th>Attribute</th><th>Value</th>',
+                    '        <th>Canonical</th><th>Evidence</th><th>Conf.</th>',
+                    '      </tr></thead>',
+                    f'      <tbody>{rows_html}</tbody>',
+                    '    </table>',
+                    '  </div>',
+                ]
+
+            card_parts.append("</div>")
+            st.markdown("\n".join(card_parts), unsafe_allow_html=True)
+
+            # Open doc buttons
+            doc_cols = st.columns(min(len(doc_map), 4))
+            for idx, (_doc_id, rows) in enumerate(sorted(doc_map.items(), key=lambda x: x[1][0].filename or "")):
+                first = rows[0]
+                fname = first.filename or "Unknown file"
+                with doc_cols[idx % 4]:
+                    if st.button(f"📄 Open {fname}", key=f"open_doc_{_tag_key(tag)}_{first.document_id}", help=f"Open {fname} in Document Register", use_container_width=True):
+                        from src.ui._components import navigate_with_prefill
+                        navigate_with_prefill("Document Register", "register_prefill", {"document_id": first.document_id})
 
         # Build a {doc_id: display_label} map for all documents that mention this tag.
         doc_labels: dict[str, str] = {}
-        for doc_id, facts in doc_map.items():
-            fname = facts[0].filename or doc_id
-            rev = facts[0].revision or ""
+        for doc_id, facts_list in doc_map.items():
+            fname = facts_list[0].filename or doc_id
+            rev = facts_list[0].revision or ""
             doc_labels[doc_id] = f"{fname} (Rev {rev})" if rev else fname
 
         # Session state key tracking which doc is currently previewed for this tag.
@@ -738,7 +819,7 @@ def render() -> None:
         key="equip_doc_level_filter",
     )
     all_attributes = sorted({f.attribute for f in facts})
-    filter_cols = st.columns([2, 1])
+    filter_cols = st.columns([2, 1, 1])
     attribute_pick = filter_cols[0].multiselect(
         "Filter by attribute",
         options=all_attributes,
@@ -750,6 +831,12 @@ def render() -> None:
         ["Tag", "Conflict count"],
         horizontal=True,
         key="equip_doc_sort_by",
+    )
+    layout = filter_cols[2].radio(
+        "Layout",
+        ["Table", "Cards"],
+        horizontal=True,
+        key="equip_doc_layout",
     )
 
     raw_conflicts = register_service.equipment_document_conflicts(facts)
@@ -780,7 +867,15 @@ def render() -> None:
     _render_canonical_panel(project_id, display_canonical)
     _render_open_conflicts_panel(project_id, open_conflicts, facts)
     _render_raw_conflicts(raw_conflicts)
-    _render_set_canonical_form(project_id, facts)
+    
+    col_form, col_badge = st.columns([5, 1])
+    with col_form:
+        _render_set_canonical_form(project_id, facts)
+    with col_badge:
+        if st.session_state.pop("canonical_saved", False):
+            from src.ui._components import render_save_status_badge
+            render_save_status_badge(True)
+            
     _render_document_groups(
         project_id,
         facts,
@@ -789,4 +884,5 @@ def render() -> None:
         attribute_filter=set(attribute_pick),
         sort_by=sort_by,
         conflict_count_map=conflict_count_map,
+        layout=layout,
     )
