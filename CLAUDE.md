@@ -61,13 +61,11 @@ changes.
 | 16 | Alternative AI backends — `gemini_ai_service` (Google Gemini API) + `anthropic_ai_service` (Anthropic API) | ✅ done | covered in AI svc tests | backends + config |
 | 17 | `timeline_service` + Project Timeline page (multi-team Gantt, checklists, bottleneck tracking) | ✅ done | UI smoke | service + smoke tested |
 
-Overall suite: **467 passed.** UX Phases 1-5 fully implemented (service layer by
-Claude parallel Haiku agents + UI wiring by Codex). Performance fixes P1-A
-(Ollama 30 s cache), P1-B (direct SQL COUNT for attention items), P1-C (60 s
-project-list cache on Home), and P2-C (4 compound indexes on schema.py) are
-applied. Remaining performance opportunities: P2-A/B/D/E, P3-A/B, P4-A (see
-PERFORMANCE_REVIEW.md). 7 UI tests are pre-existing flaky due to SQLite
-cross-test contamination in long runs; all pass individually.
+Overall suite: **506 passed** (pre-QoL-wave baseline; see below for latest).
+UX Phases 1-5 fully implemented (service layer by Claude parallel Haiku agents
++ UI wiring by Codex). Performance fixes P1-A through P2-E and P3-A through
+P4-C are all applied (see below). 7 UI tests are pre-existing flaky due to
+SQLite cross-test contamination in long runs; all pass individually.
 
 ## Decision log
 
@@ -554,6 +552,34 @@ this pass:
   Equipment Document Search jumps, Equipment conflict/search shortcuts,
   Equipment Document Search attribute/sort/canonical presets, and Project
   Knowledge weekly carry-over context. No schema/service contract changes.
+
+- **Parallel performance + QoL wave shipped (2026-05-22).** 9 parallel agents
+  (4 Claude service-layer + 5 Codex UI-layer) implemented all remaining items
+  from `PARALLEL_IMPLEMENTATION_PLAN.md`. Commits: f352bcc (P3-F tags_mentioned),
+  8311ec1 (Home/RFI/Defect QoL), 6693f29 (all remaining perf + QoL). Key
+  changes by category:
+  - **Performance:** P2-D LIKE prefix fix (index-safe actor search); P2-E
+    lookups UNION ALL; P3-D/E StagedUpload.extracted_text to avoid double
+    PDF read; P3-F tags_mentioned column + migration so tag_360_service
+    filters compare_runs by SQL instead of reading summary JSON files; P4-C
+    AI context capped at 40 KB before sending to model.
+  - **Verified already done (not re-implemented):** P2-A dashboard UNION ALL,
+    P2-B attention-items UNION ALL, P3-A PDF LRU cache, P3-B scan_conflicts tag
+    scoping, P3-C bulk idempotency, P3-G Excel parse cache, P4-A 45 s timeout,
+    QoL-AUDIT-1 audit CSV, M2 Timeline AI panel.
+  - **Bug fixes:** M4 knowledge-chat RFI rail marks open RFIs as [OPEN QUESTION];
+    M6 parse_itp_draft corrects unknown checkpoint_type to comment_only with flag;
+    m1 page scroll-to-top on navigation; m7 Review Queue dismiss now DB-persisted
+    before session state + unconditional DB hydration on render.
+  - **Per-page QoL (UI):** Home today's-priorities + stale-data warnings;
+    Register library/doc caching + age indicator chips + equipment-tag filter
+    (P1-D); Compare doc status badges + one-click action shortcuts for changed
+    rows; Actions urgency dots + CSV export; Equipment stats banner + CSV;
+    Equipment Doc Search batch canonical setter; RFI age caption + overdue
+    highlight; Defects raise-RFI quick-nav; Commissioning progress bar +
+    duplicate session; Procurement copy-as-text; Tags approved map CSV;
+    Project Knowledge pinned Q&A carry-over; Timeline team-colour Gantt toggle;
+    AI Assistant context preview panel.
 
 Items deliberately deferred (with rationale) are listed in
 `AUDIT_AND_REMEDIATION.md §3` — most importantly the audit-first FS
