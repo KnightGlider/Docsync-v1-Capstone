@@ -77,6 +77,9 @@ def read_excel_raw(
         result = sheets, selected, _normalise_raw_dataframe(df)
         if cache_key is not None:
             _excel_cache[cache_key] = result
+            # Evict oldest entry when cache exceeds 20 items (P3-G spec)
+            if len(_excel_cache) > 20:
+                del _excel_cache[next(iter(_excel_cache))]
         return result
     except (ImportError, ModuleNotFoundError):
         if p.suffix.lower() != ".xlsx":
