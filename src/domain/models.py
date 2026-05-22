@@ -6,6 +6,7 @@ these models; the UI never constructs raw dicts for cross-layer calls.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import date, datetime
 from typing import Literal
 
@@ -603,3 +604,28 @@ class StagedUpload(BaseModel):
 
     # Optional pre-extracted text (passed through to commit to avoid double extraction)
     extracted_text: str | None = None
+
+
+# --- Wave 2 models ---------------------------------------------------------
+
+
+@dataclass
+class SavedView:
+    view_id: str
+    project_id: str
+    page_key: str
+    label: str
+    filters: dict
+    created_by: str
+    created_at: str
+
+
+@dataclass
+class GlobalSearchResult:
+    entity_type: str   # "rfi" | "defect" | "action" | "document" | "equipment_tag"
+    entity_id: str
+    title: str
+    snippet: str
+    page: str          # Sidebar page name, e.g. "RFIs"
+    prefill_key: str | None
+    prefill_data: dict
