@@ -400,6 +400,32 @@ def approve(
                 conn=conn,
             )
 
+    # Promote approved normalisations to canonical values (best-effort — a
+    # canonical-service failure must never block a tag approval).
+    for row in approved_rows:
+        to_tag = row.get("to_tag", "")
+        from_tag = row.get("from_tag", "")
+        if to_tag and to_tag != from_tag:
+            try:
+                from src.services import canonical_equipment_service  # lazy to avoid circular import
+                canonical_equipment_service.set_canonical_value(
+                    project_id,
+                    to_tag,
+                    "canonical_tag",
+                    to_tag,
+                    unit=None,
+                    actor=actor,
+                )
+            except Exception as _exc:
+                log.warning(
+                    "tag_approve_canonical_write_failed",
+                    extra={
+                        "project_id": project_id,
+                        "to_tag": to_tag,
+                        "error": str(_exc),
+                    },
+                )
+
     log.info(
         "tag_approve",
         extra={

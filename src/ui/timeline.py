@@ -36,7 +36,7 @@ from src.domain.models import (
 from src.infrastructure import pdf_tools
 from src.infrastructure.fmt import fmt_date_au, is_overdue
 from src.domain.enums import TextDiffStatus
-from src.services import ai_workflow_service, timeline_service
+from src.services import action_service, ai_workflow_service, timeline_service
 from src.services.ai_workflow_service import (
     parse_timeline_import,
     parse_timeline_risk_analysis,
@@ -586,13 +586,26 @@ def _render_task_form(
     form_key = f"task_form_edit_{edit_task['task_id']}" if is_edit else "task_form_add"
     title_text = "Edit task" if is_edit else "Add task"
 
+    # Pre-populate when navigating from Action Register (create mode only)
+    _action_prefill = (
+        st.session_state.pop("_timeline_new_task_prefill", None) or {}
+        if not is_edit
+        else {}
+    )
+    _prefill_source_action = _action_prefill.get("source_action_id")
+    if _prefill_source_action:
+        st.info(
+            f"Creating task from Action Register · action `{_prefill_source_action}`",
+            icon="⚡",
+        )
+
     with st.form(form_key, clear_on_submit=not is_edit):
         st.markdown(f"**{title_text}**")
         row1_c1, row1_c2 = st.columns([3, 1])
         with row1_c1:
             title = st.text_input(
                 "Title*",
-                value=edit_task["title"] if is_edit else "",
+                value=edit_task["title"] if is_edit else _action_prefill.get("title", ""),
                 placeholder="e.g. Install FCU — Level 3",
             )
         with row1_c2:
@@ -750,6 +763,7 @@ def _render_task_form(
                         location=location or None,
                         blocking_note=blocking_note or None,
                         expected_unblock_date=expected_unblock if blocking_note else None,
+                        source_action_id=_prefill_source_action or None,
                     ),
                     actor=_ACTOR,
                 )
@@ -1070,9 +1084,15 @@ def _render_task_card(
         f"({dur_text}){chk_text}</span>"
     )
 
+    # Auto-expand this card if it was targeted by a deep-link from Action Register
+    _target_task = st.session_state.get("_timeline_task_select")
+    auto_expand = _target_task == task_id
+    if auto_expand:
+        st.session_state.pop("_timeline_task_select", None)
+
     with st.expander(
         f"{icon} {task['title']}  [{status}]  {_fmt_date(task['start_date'])} → {_fmt_date(task['end_date'])}{chk_text}",
-        expanded=False,
+        expanded=auto_expand,
     ):
         # Metadata row
         m1, m2, m3, m4 = st.columns(4)
@@ -1107,6 +1127,22 @@ def _render_task_card(
                 ),
                 icon="🚧",
             )
+
+        # Action Register link — show badge + "Go to Action" when linked
+        if task.get("source_action_id"):
+            src_col, go_col = st.columns([3, 1])
+            src_col.caption(f"⚡ From Action Register · `{task['source_action_id']}`")
+            if go_col.button(
+                "Go to Action",
+                key=f"tl_goto_action_{task_id}",
+                use_container_width=True,
+            ):
+                from src.ui._components import navigate_with_prefill as _nav
+                _nav(
+                    "Action Register",
+                    "actions_prefill",
+                    {"entity_id": task["source_action_id"]},
+                )
 
         # Progress bar if checklist exists
         if checklist_items:
@@ -1709,6 +1745,13 @@ def render() -> None:
 
     _render_page_header()
 
+    # Consume timeline_prefill sent from Action Register or other pages.
+    _tl_prefill = st.session_state.pop("timeline_prefill", None) or {}
+    if _tl_prefill.get("task_id"):
+        st.session_state["_timeline_task_select"] = _tl_prefill["task_id"]
+    if _tl_prefill.get("source_action_id"):
+        st.session_state["_timeline_new_task_prefill"] = _tl_prefill
+
     st.divider()
 
     # Timeline selector bar
@@ -1729,10 +1772,37 @@ def render() -> None:
         return
 
     # ── Sync buttons ──────────────────────────────────────────────────────────
+    # Count unsynced action items to surface the badge before the expanders
+    try:
+        _open_actions = [
+            a for a in action_service.list(project_id)
+            if a.get("status") not in ("Done", "Cancelled")
+        ]
+        _tl_tasks = timeline_service.list_tasks(project_id)
+        _tl_titles = {t["title"].strip().lower() for t in _tl_tasks}
+        _unsynced = [a for a in _open_actions if (a.get("title") or "").strip().lower() not in _tl_titles]
+        _unsynced_n = len(_unsynced)
+    except Exception:  # noqa: BLE001
+        _unsynced_n = 0
+
     sync_col1, sync_col2 = st.columns(2)
 
     with sync_col1:
-        with st.expander("📋 Action Register sync", expanded=False):
+        _ar_label = (
+            f"📋 Action Register sync  🔴 {_unsynced_n} unsynced"
+            if _unsynced_n > 0
+            else "📋 Action Register sync  ✅ Up to date"
+        )
+        with st.expander(_ar_label, expanded=_unsynced_n > 0):
+            if _unsynced_n > 0:
+                st.warning(
+                    f"**{_unsynced_n} open action item(s)** in the Action Register "
+                    "have no matching task on any timeline. Click below to sync them."
+                )
+            else:
+                st.caption(
+                    "All open Action Register items already have a matching timeline task."
+                )
             st.caption(
                 "Mirror all open Action Register items onto the timeline as tasks "
                 "under an **Action Register** timeline. Already-present titles are skipped. "

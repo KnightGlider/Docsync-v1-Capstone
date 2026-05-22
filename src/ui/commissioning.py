@@ -44,6 +44,7 @@ from src.services import (
     citc_service,
     comm_session_service,
     commissioning_service,
+    equipment_attachment_service,
     equipment_service,
     register_service,
 )
@@ -382,13 +383,16 @@ def _render_template_card(tpl: dict, project_id: str, is_builtin: bool) -> None:
                         project_id=project_id,
                         new_name=f"{tpl['name']} (custom)",
                     )
-                    st.success(f"Cloned as custom template `{new_tid}`.")
+                    # Auto-select the new template so the user lands on it immediately
+                    st.session_state["comm_select_template"] = new_tid
+                    st.toast(f"Cloned as **{tpl['name']} (custom)**. Edit checkpoints below.")
                     st.rerun()
                 except AppError as e:
                     st.error(e.message)
             if st.button("✅ Use →Fill", key=f"use_{tid}", type="primary", use_container_width=True):
                 st.session_state["comm_prefill_template"] = tid
-                st.session_state["comm_active_tab"] = 1  # Fill tab index
+                # Jump directly to the Fill tab (index 1)
+                st.session_state["comm_active_tab"] = 1
                 st.rerun()
 
         # Show items
@@ -423,7 +427,12 @@ def _render_template_card(tpl: dict, project_id: str, is_builtin: bool) -> None:
 
         # Edit items for custom (non-builtin) templates
         if not is_builtin:
-            with st.expander("Edit checkpoint items", expanded=False):
+            # Auto-expand the edit expander for a freshly cloned template
+            _sel = st.session_state.get("comm_select_template")
+            _auto_open = _sel == tid
+            if _auto_open:
+                st.session_state.pop("comm_select_template", None)
+            with st.expander("Edit checkpoint items", expanded=_auto_open):
                 _render_item_editor(tid)
 
 
@@ -525,7 +534,23 @@ def _render_fill_tab(project_id: str) -> None:
             key="new_sess_tpl",
         )
         c1, c2 = st.columns(2)
-        area_val = c1.text_input("Area / system tag", placeholder="AHU-L03-01", key="new_sess_area")
+        # Populate the equipment tag from the project's equipment schedule
+        _eq_schedule = equipment_service.list_equipment(project_id)
+        _eq_tags = sorted({item.tag for item in _eq_schedule if item.tag})
+        if _eq_tags:
+            area_val = c1.selectbox(
+                "Equipment tag",
+                options=_eq_tags,
+                key="new_sess_area_sel",
+                help="Select the equipment tag this session covers. Tags come from your Equipment Schedule.",
+            )
+        else:
+            area_val = c1.text_input(
+                "Area / system tag",
+                placeholder="AHU-L03-01",
+                key="new_sess_area",
+                help="Import equipment into the Equipment Schedule page first to get a dropdown here.",
+            )
         tech_val = c2.text_input("Technician name", key="new_sess_tech")
 
         if st.button("Start session", type="primary", key="new_sess_btn"):
@@ -631,6 +656,41 @@ def _render_fill_session(session_id: str) -> None:
                     result_type="N/A",
                 )
             st.success(f"Marked {len(pending_items)} item(s) as N/A.")
+            st.rerun()
+
+    # ---- Quick save all ----
+    if sess["status"] == "draft" and items:
+        if st.button(
+            "💾 Save all answers",
+            key=f"save_all_{session_id}",
+            use_container_width=True,
+            help="Saves every checkpoint's current radio / text values in one click.",
+        ):
+            _saved = 0
+            for _item in items:
+                _iid = _item["item_id"]
+                _cktype = _item.get("checkpoint_type", "pass_fail")
+                if _cktype == "comment_only":
+                    _cmt = str(st.session_state.get(f"cmt_{_iid}", _item.get("comment") or "")).strip()
+                    comm_session_service.save_result(
+                        session_id=session_id,
+                        item_id=_iid,
+                        result_type="Comment" if _cmt else None,
+                        comment=_cmt or None,
+                    )
+                else:
+                    _res = st.session_state.get(f"res_{_iid}") or _item.get("result_type") or "Pass"
+                    _mval = str(st.session_state.get(f"mval_{_iid}", _item.get("measured_value") or "")).strip()
+                    _cmt = str(st.session_state.get(f"cmt_{_iid}", _item.get("comment") or "")).strip()
+                    comm_session_service.save_result(
+                        session_id=session_id,
+                        item_id=_iid,
+                        result_type=_res,
+                        measured_value=_mval or None,
+                        comment=_cmt or None,
+                    )
+                _saved += 1
+            st.success(f"✅ Saved {_saved} checkpoint(s).")
             st.rerun()
 
     # ---- Checkpoint items grouped by category ----
@@ -782,6 +842,47 @@ def _render_attachments_tab(project_id: str) -> None:
         except AppError as e:
             st.error(e.message)
 
+    # ---- Link from project calibration cert library ----
+    with st.expander("📂 Or pick from project calibration cert library"):
+        proj_certs = equipment_attachment_service.list(project_id)
+        if not proj_certs:
+            st.info(
+                "No project-level calibration certs yet. "
+                "Add them in **Equipment Attachments** → Project Calibration Certs.",
+                icon="📂",
+            )
+        else:
+            cert_labels = {
+                c["attachment_id"]: f"{c['instrument_name']}  ({c['category']})"
+                + (f"  ·  expires {c['expiry_date']}" if c.get("expiry_date") else "")
+                for c in proj_certs
+            }
+            sel_cert_id = st.selectbox(
+                "Select instrument cert",
+                options=list(cert_labels.keys()),
+                format_func=lambda k: cert_labels[k],
+                key=f"att_lib_sel_{sel_sid}",
+            )
+            if st.button("Link this cert", key=f"att_lib_link_{sel_sid}", type="primary"):
+                cert_rec = equipment_attachment_service.get(sel_cert_id)
+                if cert_rec:
+                    cert_bytes = equipment_attachment_service.get_file_bytes(sel_cert_id)
+                    if cert_bytes:
+                        try:
+                            uid = comm_session_service.upload_attachment(
+                                session_id=sel_sid,
+                                filename=cert_rec["filename"],
+                                file_bytes=cert_bytes,
+                                label=cert_rec["instrument_name"],
+                                category="certificates",
+                            )
+                            st.success(f"Linked **{cert_rec['instrument_name']}** (upload id: `{uid}`).")
+                            st.rerun()
+                        except AppError as e:
+                            st.error(e.message)
+                    else:
+                        st.error("Cert file not found on disk.")
+
     st.markdown("---")
 
     if not uploads:
@@ -894,6 +995,20 @@ def _render_export_tab(project_id: str) -> None:
         st.warning(f"⚠️ {fail_c} failed checkpoint(s) — review before distributing this pack.")
     if pend_c:
         st.info(f"ℹ️ {pend_c} checkpoint(s) still pending.")
+
+    # Export preflight: flag unanswered required checkpoints (visibility nudge only)
+    unanswered_required = [
+        i for i in items
+        if i.get("required") and not i.get("result_type")
+    ]
+    if unanswered_required:
+        st.warning(
+            f"⚠️ **{len(unanswered_required)} required checkpoint(s) are unanswered** — "
+            "the checklist will export with gaps."
+        )
+        with st.expander(f"Show {len(unanswered_required)} unanswered required item(s)"):
+            for i in unanswered_required:
+                st.caption(f"• {i.get('label', '?')} [{i.get('category', '?')}]")
 
     col_docx, col_zip = st.columns(2)
 
@@ -1282,7 +1397,15 @@ def render() -> None:
     if not project_id:
         return
 
-    st.session_state.pop("comm_active_tab", None)
+    # If a "Use → Fill" action requested tab 1, show a banner directing the user
+    # (Streamlit has no imperative tab API — we surface the template selection
+    # in the Fill tab via comm_prefill_template and show a clear call to action.)
+    _active_tab_req = st.session_state.pop("comm_active_tab", None)
+    if _active_tab_req == 1:
+        st.info(
+            "✅ Template selected — open the **✅ Fill Checklist** tab to start filling.",
+            icon="👇",
+        )
 
     tab_overview, tab_ai, tab_tpl, tab_fill, tab_att, tab_exp, tab_legacy = st.tabs([
         "📊 Overview",

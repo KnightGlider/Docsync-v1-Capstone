@@ -217,6 +217,7 @@ def create_task(
                 else None
             ),
             "sort_order": req.sort_order,
+            "source_action_id": req.source_action_id or None,
             "created_at": now,
             "updated_at": now,
         })
@@ -235,6 +236,20 @@ def create_task(
         )
     log.info("timeline_task_create", extra={"task_id": task_id})
     return task_id
+
+
+def list_tasks_for_action(project_id: str, action_id: str) -> list[dict]:
+    """Return all timeline tasks linked to a specific action_id."""
+    from src.persistence.schema import timeline_tasks as _tl_tasks
+    from sqlalchemy import select as _sel
+    with get_conn() as conn:
+        rows = conn.execute(
+            _sel(_tl_tasks).where(
+                _tl_tasks.c.project_id == project_id,
+                _tl_tasks.c.source_action_id == action_id,
+            ).order_by(_tl_tasks.c.start_date)
+        ).fetchall()
+    return [dict(r._mapping) for r in rows]
 
 
 def patch_task(
@@ -875,7 +890,7 @@ def sync_action_items_to_timeline(
                 "trade": trade,
                 "location": None,
                 "blocking_note": None,
-                "lift_date": None,
+                "expected_unblock_date": None,
                 "created_at": now,
                 "updated_at": now,
             })

@@ -478,6 +478,12 @@ timeline_tasks = Table(
     Column("blocking_note", Text),
     Column("expected_unblock_date", Text),
     Column("sort_order", Integer, nullable=False, server_default="0"),
+    Column(
+        "source_action_id",
+        Text,
+        ForeignKey("action_items.action_id", ondelete="SET NULL"),
+        nullable=True,
+    ),
     Column("created_at", Text, nullable=False),
     Column("updated_at", Text, nullable=False),
     CheckConstraint(
@@ -494,6 +500,7 @@ timeline_tasks = Table(
     ),
     Index("ix_timeline_tasks_project", "project_id"),
     Index("ix_timeline_tasks_timeline", "timeline_id"),
+    Index("ix_timeline_tasks_source_action", "source_action_id"),
 )
 
 
@@ -627,6 +634,12 @@ comm_session_uploads = Table(
     Column("stored_path", Text, nullable=False),
     Column("label", Text),
     Column("category", Text, nullable=False, server_default="'certificates'"),
+    Column(
+        "item_id",
+        Text,
+        ForeignKey("comm_template_items.item_id", ondelete="SET NULL"),
+        nullable=True,
+    ),
     Column("created_at", Text, nullable=False),
     Index("ix_comm_uploads_session", "session_id"),
 )
@@ -697,6 +710,55 @@ equipment_canonical_values = Table(
         name="uq_equipment_canonical_project_tag_attr",
     ),
     Index("ix_equipment_canonical_project_tag", "project_id", "equipment_tag"),
+)
+
+
+review_queue_dismissals = Table(
+    "review_queue_dismissals",
+    metadata,
+    Column("dismissal_id", Text, primary_key=True),
+    Column(
+        "project_id",
+        Text,
+        ForeignKey("projects.project_id", ondelete="CASCADE"),
+        nullable=False,
+    ),
+    Column("entity_id", Text, nullable=False),
+    Column("action", Text, nullable=False),        # "dismiss" | "snooze"
+    Column("reason", Text),
+    Column("snooze_until", Text),                  # ISO date string
+    Column("created_at", Text, nullable=False),
+    UniqueConstraint("project_id", "entity_id", name="uq_rq_dismissals_project_entity"),
+    Index("ix_rq_dismissals_project", "project_id"),
+)
+
+
+equipment_attachments = Table(
+    "equipment_attachments",
+    metadata,
+    Column("attachment_id", Text, primary_key=True),
+    Column(
+        "project_id",
+        Text,
+        ForeignKey("projects.project_id", ondelete="CASCADE"),
+        nullable=False,
+    ),
+    Column("instrument_name", Text, nullable=False),
+    Column(
+        "category",
+        Text,
+        nullable=False,
+        server_default="'calibration_cert'",
+    ),
+    Column("cert_number", Text),
+    Column("valid_from", Text),
+    Column("expiry_date", Text),
+    Column("filename", Text, nullable=False),
+    Column("stored_path", Text, nullable=False),
+    Column("notes", Text),
+    Column("created_at", Text, nullable=False),
+    Column("created_by", Text),
+    Index("ix_equipment_attachments_project", "project_id"),
 )
 
 

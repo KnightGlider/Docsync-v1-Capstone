@@ -21,6 +21,10 @@ def apply_migrations(engine: Engine | None = None) -> None:
     _ensure_document_placeholder_trash_column(engine)
     _ensure_timeline_tables(engine)
     _ensure_comm_itp_tables(engine)
+    _ensure_equipment_attachments_table(engine)
+    _ensure_comm_uploads_item_id(engine)
+    _ensure_timeline_tasks_source_action_id(engine)
+    _ensure_review_queue_dismissals(engine)
     _ensure_performance_indexes(engine)
 
 
@@ -214,6 +218,94 @@ def _ensure_comm_itp_tables(engine: Engine) -> None:
     with engine.begin() as conn:
         for stmt in stmts:
             conn.execute(text(stmt))
+
+
+def _ensure_equipment_attachments_table(engine: Engine) -> None:
+    """Ensure equipment_attachments table exists for older databases."""
+    if engine.dialect.name != "sqlite":
+        return
+    existing = set(inspect(engine).get_table_names())
+    if "equipment_attachments" in existing:
+        return
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                "CREATE TABLE IF NOT EXISTS equipment_attachments ("
+                "attachment_id TEXT PRIMARY KEY, "
+                "project_id TEXT NOT NULL REFERENCES projects(project_id) ON DELETE CASCADE, "
+                "instrument_name TEXT NOT NULL, "
+                "category TEXT NOT NULL DEFAULT 'calibration_cert', "
+                "cert_number TEXT, "
+                "valid_from TEXT, "
+                "expiry_date TEXT, "
+                "filename TEXT NOT NULL, "
+                "stored_path TEXT NOT NULL, "
+                "notes TEXT, "
+                "created_at TEXT NOT NULL, "
+                "created_by TEXT)"
+            )
+        )
+
+
+def _ensure_comm_uploads_item_id(engine: Engine) -> None:
+    """Add item_id FK column to comm_session_uploads for existing SQLite DBs."""
+    if engine.dialect.name != "sqlite":
+        return
+    columns = {col["name"] for col in inspect(engine).get_columns("comm_session_uploads")}
+    if "item_id" in columns:
+        return
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                "ALTER TABLE comm_session_uploads ADD COLUMN item_id TEXT "
+                "REFERENCES comm_template_items(item_id) ON DELETE SET NULL"
+            )
+        )
+
+
+def _ensure_review_queue_dismissals(engine: Engine) -> None:
+    """Create review_queue_dismissals table for existing SQLite DBs."""
+    if engine.dialect.name != "sqlite":
+        return
+    existing = set(inspect(engine).get_table_names())
+    if "review_queue_dismissals" in existing:
+        return
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                "CREATE TABLE IF NOT EXISTS review_queue_dismissals ("
+                "dismissal_id TEXT PRIMARY KEY, "
+                "project_id TEXT NOT NULL REFERENCES projects(project_id) ON DELETE CASCADE, "
+                "entity_id TEXT NOT NULL, "
+                "action TEXT NOT NULL, "
+                "reason TEXT, "
+                "snooze_until TEXT, "
+                "created_at TEXT NOT NULL, "
+                "UNIQUE(project_id, entity_id))"
+            )
+        )
+        conn.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS ix_rq_dismissals_project "
+                "ON review_queue_dismissals(project_id)"
+            )
+        )
+
+
+def _ensure_timeline_tasks_source_action_id(engine: Engine) -> None:
+    """Add source_action_id FK column to timeline_tasks for existing SQLite DBs."""
+    if engine.dialect.name != "sqlite":
+        return
+    columns = {col["name"] for col in inspect(engine).get_columns("timeline_tasks")}
+    if "source_action_id" in columns:
+        return
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                "ALTER TABLE timeline_tasks ADD COLUMN source_action_id TEXT "
+                "REFERENCES action_items(action_id) ON DELETE SET NULL"
+            )
+        )
 
 
 def _ensure_performance_indexes(engine: Engine) -> None:

@@ -448,6 +448,7 @@ def equipment_document_facts_search(
             documents.c.filename.label("filename"),
             documents.c.title.label("document_title"),
             documents.c.current_rev.label("revision"),
+            documents.c.status.label("document_status"),
             document_series.c.name.label("series_name"),
             document_placeholders.c.title.label("placeholder_title"),
         )

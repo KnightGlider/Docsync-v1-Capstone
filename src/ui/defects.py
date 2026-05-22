@@ -324,7 +324,9 @@ def _render_close_panel(project_id: str, row: dict) -> None:
             return
         st.session_state[f"{key_prefix}_intent"] = False
         st.success("Defect closed.")
-        st.rerun()
+        if st.button("→ Back to open defects", key=f"defect_back_open_{row['defect_id']}"):
+            set_page_filters("defects", {"filter": "All"})
+            st.rerun()
 
 
 def _render_photo(row: dict) -> None:

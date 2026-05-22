@@ -176,6 +176,7 @@ def _to_fact(row: Mapping[str, Any]) -> EquipmentDocumentFactRead:
         revision=row.get("revision"),
         series_name=row.get("series_name"),
         placeholder_title=row.get("placeholder_title"),
+        document_status=row.get("document_status"),
     )
 
 

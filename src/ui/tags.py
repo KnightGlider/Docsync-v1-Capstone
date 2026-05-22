@@ -43,6 +43,14 @@ from src.ui._drawers import show_tag_360
 from src.ui._pickers import equipment_tag_picker
 
 
+def _clear_tag_wizard_state(project_id: str) -> None:
+    """Pop all wizard-owned session state keys so re-entry starts clean."""
+    st.session_state.pop("tags_step", None)
+    st.session_state.pop(f"tag_last_result_{project_id}", None)
+    st.session_state.pop("tag_approved_ids", None)
+    st.session_state.pop(f"tag_registered_sources_{project_id}", None)
+
+
 def _render_page_header() -> None:
     st.markdown(
         """
@@ -445,24 +453,20 @@ def _render_value_comparison(project_id: str, selected: dict) -> None:
         st.error(exc.message)
         return
 
-    # Load canonical values for this project
     all_canonical = canonical_equipment_service.get_canonical_values(project_id)
     canonical_lookup = {(cv.equipment_tag, cv.attribute): cv for cv in all_canonical}
 
-    _SRC_LABEL = {"a": "Drawing", "b": "Schedule", "c": "Schematic"}
+    _SRC_LABEL = {"a": "Drawing (A)", "b": "Schedule (B)", "c": "Schematic (C)"}
 
-    # doc_id → source key ("a"/"b"/"c")
     doc_to_source: dict[str, str] = {
         doc_id: src
         for src, doc_ids in selected.items()
         for doc_id in doc_ids
     }
 
-    # Facts for selected documents, skip "mentioned" marker rows
-    sel_facts = [
-        f for f in all_facts
-        if f.document_id in doc_to_source and f.attribute != "mentioned"
-    ]
+    # Include ALL facts for selected documents (including "mentioned")
+    sel_facts = [f for f in all_facts if f.document_id in doc_to_source]
+
     focus_tag = equipment_tag_picker(
         project_id,
         key="tags_tag_filter",
@@ -476,28 +480,43 @@ def _render_value_comparison(project_id: str, selected: dict) -> None:
 
     if not sel_facts:
         st.info(
-            "No equipment values found in the selected documents. "
+            "No equipment found in the selected documents. "
             "Upload documents to Document Register and review their 'Equipment in file' "
             "facts first."
         )
         return
 
-    # matrix[tag][attribute][source_key] = "value unit"
+    # matrix[tag][attribute][source_key] = value_str
+    # confidence_lookup[tag][attribute][source_key] = confidence_float
     matrix: dict[str, dict[str, dict[str, str]]] = defaultdict(lambda: defaultdict(dict))
+    confidence_matrix: dict[str, dict[str, dict[str, float]]] = defaultdict(lambda: defaultdict(dict))
+
     for fact in sel_facts:
         src = doc_to_source[fact.document_id]
-        val = f"{fact.value} {fact.unit or ''}".strip()
-        if src not in matrix[fact.equipment_tag][fact.attribute]:
-            matrix[fact.equipment_tag][fact.attribute][src] = val
+        if fact.attribute == "mentioned":
+            # Tag is present in this source but no value was extracted
+            if src not in matrix[fact.equipment_tag]["_present"]:
+                matrix[fact.equipment_tag]["_present"][src] = "✓"
+        else:
+            val = f"{fact.value} {fact.unit or ''}".strip()
+            if src not in matrix[fact.equipment_tag][fact.attribute]:
+                matrix[fact.equipment_tag][fact.attribute][src] = val
+                confidence_matrix[fact.equipment_tag][fact.attribute][src] = float(fact.confidence or 0)
 
     def _row_status(tag: str, attr: str, vals: dict[str, str]) -> tuple[str, str]:
-        """Return (css_class, label) incorporating canonical approval state."""
+        """Return (css_class, label)."""
+        if attr == "_present":
+            present_count = sum(1 for v in vals.values() if v)
+            if present_count >= 3:
+                return "match", "All 3 sources"
+            if present_count == 2:
+                return "partial-match", "2/3 sources"
+            return "unverified", "1 source only"
         canon = canonical_lookup.get((tag, attr))
         present = {k: v for k, v in vals.items() if v}
         if not present:
             return "missing", "Missing"
         if canon:
-            # Engineer has approved a value — show as resolved regardless of doc agreement
             unique = set(present.values())
             if len(unique) == 1:
                 return "match", "Match"
@@ -506,15 +525,19 @@ def _render_value_comparison(project_id: str, selected: dict) -> None:
             return "unverified", "Unverified"
         unique = set(present.values())
         if len(unique) == 1:
-            return "match", "Match" if len(present) == 3 else "Partial match"
+            if len(present) == 3:
+                return "match", "Match"
+            return "partial-match", "Partial match"
         return "mismatch", "Mismatch"
 
-    # Count mismatches / resolved for headline
+    # Count for headline
     mismatch_count = 0
     resolved_count = 0
     total_rows = 0
     for tag, tag_data in matrix.items():
         for attr, src_vals in tag_data.items():
+            if attr == "_present":
+                continue
             total_rows += 1
             sk, _ = _row_status(tag, attr, src_vals)
             if sk == "mismatch":
@@ -522,12 +545,18 @@ def _render_value_comparison(project_id: str, selected: dict) -> None:
             elif sk == "resolved":
                 resolved_count += 1
 
+    # Headline banner
+    all_tags_count = len(matrix)
+    st.markdown(
+        f"**{all_tags_count} equipment tag(s)** found across selected sources "
+        f"· {total_rows} attribute row(s)"
+    )
     if mismatch_count:
         st.warning(
             f"**{mismatch_count} value mismatch{'es' if mismatch_count != 1 else ''}** "
-            f"found across {total_rows} equipment attribute rows. "
+            f"found. "
             f"{'(' + str(resolved_count) + ' resolved via canonical values) ' if resolved_count else ''}"
-            "Review highlighted rows and set a canonical value to record the approved figure."
+            "Use the Override column to fix mistakes, or use the Set canonical form below."
         )
     else:
         st.success(
@@ -535,72 +564,120 @@ def _render_value_comparison(project_id: str, selected: dict) -> None:
             + (f" ({resolved_count} resolved via canonical values.)" if resolved_count else "")
         )
 
-    # ── HTML table ───────────────────────────────────────────────────────────
-    _STATUS_PILL: dict[str, tuple[str, str]] = {
-        "match":     ("<span class='ds-tag-pill ds-tag-pill--match'>✓ Match</span>", ""),
-        "mismatch":  ("<span class='ds-tag-pill ds-tag-pill--mismatch'>⚠ Mismatch</span>", "ds-tag-row--mismatch"),
-        "resolved":  ("<span class='ds-tag-pill ds-tag-pill--canonical'>✓ Resolved</span>", ""),
-        "unverified":("<span class='ds-tag-pill ds-tag-pill--unverified'>— Unverified</span>", "ds-tag-row--unverified"),
-        "missing":   ("<span class='ds-tag-pill ds-tag-pill--missing'>Missing</span>", "ds-tag-row--unverified"),
-    }
-
+    # Build flat DataFrame for data_editor
     src_keys = ["a", "b", "c"]
-    header_labels = [_SRC_LABEL.get(k, k.upper()) for k in src_keys]
-
-    html = [
-        "<div class='ds-tag-value-table-wrap'>",
-        "<table class='ds-tag-value-table'>",
-        "<thead><tr>",
-        "<th>Equipment Tag</th>",
-        "<th>Attribute</th>",
-        *[f"<th>{escape(h)}</th>" for h in header_labels],
-        "<th>Canonical</th>",
-        "<th>Status</th>",
-        "</tr></thead>",
-        "<tbody>",
-    ]
-
+    table_rows = []
     for tag in sorted(matrix):
-        first_row_for_tag = True
         for attr in sorted(matrix[tag]):
             src_vals = matrix[tag][attr]
             status_key, status_label = _row_status(tag, attr, src_vals)
-            pill_html, row_cls = _STATUS_PILL.get(
-                status_key,
-                (f"<span class='ds-tag-pill'>{escape(status_label)}</span>", ""),
-            )
             canon = canonical_lookup.get((tag, attr))
-            if canon:
-                canon_val = f"{canon.value} {canon.unit or ''}".strip()
-                canon_cell = f"<td class='ds-tag-value-cell ds-tag-val--canonical'>{escape(canon_val)}</td>"
-            else:
-                canon_cell = "<td class='ds-tag-value-cell ds-tag-val--missing'>—</td>"
+            canon_val = f"{canon.value} {canon.unit or ''}".strip() if canon else ""
 
-            tag_cell = (
-                f"<td class='ds-tag-value-tag' rowspan='{len(matrix[tag])}'>"
-                f"{escape(tag)}</td>"
-                if first_row_for_tag else ""
-            )
-            cells = "".join(
-                f"<td class='ds-tag-value-cell "
-                f"{'ds-tag-val--missing' if not src_vals.get(k) else ''}'"
-                f">{escape(src_vals.get(k) or '—')}</td>"
-                for k in src_keys
-            )
-            html.append(
-                f"<tr class='ds-tag-value-row {row_cls} "
-                f"{'ds-tag-row--first' if first_row_for_tag else ''}'"
-                f">{tag_cell}"
-                f"<td class='ds-tag-value-attr'>{escape(attr)}</td>"
-                f"{cells}"
-                f"{canon_cell}"
-                f"<td class='ds-tag-value-status'>{pill_html}</td></tr>"
-            )
-            first_row_for_tag = False
+            # Confidence: average of present sources
+            conf_vals = list(confidence_matrix[tag].get(attr, {}).values())
+            avg_conf = sum(conf_vals) / len(conf_vals) if conf_vals else None
 
-    html += ["</tbody></table></div>"]
-    st.markdown("".join(html), unsafe_allow_html=True)
+            attr_display = "Present (no value)" if attr == "_present" else attr
 
+            table_rows.append({
+                "Tag": tag,
+                "Attribute": attr_display,
+                "Drawing (A)": src_vals.get("a") or "—",
+                "Schedule (B)": src_vals.get("b") or "—",
+                "Schematic (C)": src_vals.get("c") or "—",
+                "Canonical": canon_val or "—",
+                "Status": status_label,
+                "Confidence": f"{avg_conf:.0%}" if avg_conf is not None else "—",
+                "Override": "",
+                "_tag": tag,
+                "_attr": attr,
+            })
+
+    if not table_rows:
+        st.info("No data to display.")
+        return
+
+    import pandas as pd
+
+    df = pd.DataFrame(table_rows)
+
+    # Color legend
+    st.markdown(
+        "<div style='display:flex;gap:12px;margin-bottom:8px;font-size:0.82em'>"
+        "<span style='color:#10B981'>● Match</span>"
+        "<span style='color:#3B82F6'>● Partial match (2/3)</span>"
+        "<span style='color:#F59E0B'>● Unverified / Mismatch</span>"
+        "<span style='color:#EF4444'>● Missing</span>"
+        "</div>",
+        unsafe_allow_html=True,
+    )
+
+    edited = st.data_editor(
+        df.drop(columns=["_tag", "_attr"]),
+        use_container_width=True,
+        hide_index=True,
+        num_rows="fixed",
+        key="tags_value_matrix_editor",
+        disabled=[
+            "Tag", "Attribute",
+            "Drawing (A)", "Schedule (B)", "Schematic (C)",
+            "Canonical", "Status", "Confidence",
+        ],
+        column_config={
+            "Tag": st.column_config.TextColumn(width="small"),
+            "Attribute": st.column_config.TextColumn(width="small"),
+            "Drawing (A)": st.column_config.TextColumn(width="small"),
+            "Schedule (B)": st.column_config.TextColumn(width="small"),
+            "Schematic (C)": st.column_config.TextColumn(width="small"),
+            "Canonical": st.column_config.TextColumn(width="small"),
+            "Status": st.column_config.TextColumn(width="small"),
+            "Confidence": st.column_config.TextColumn(width="small"),
+            "Override": st.column_config.TextColumn(
+                help="Enter a corrected value (e.g. '1200 l/s') to save as canonical. Leave blank to skip.",
+                width="medium",
+            ),
+        },
+    )
+
+    # Save overrides
+    override_rows = [
+        (table_rows[i], str(override_val).strip())
+        for i, override_val in enumerate(edited["Override"].tolist())
+        if str(override_val).strip() and str(override_val).strip() != "nan"
+    ]
+    if override_rows:
+        if st.button(
+            f"💾  Save {len(override_rows)} override(s) as canonical",
+            type="primary",
+            key="tags_save_overrides",
+        ):
+            saved = 0
+            for orig_row, raw_val in override_rows:
+                tag_sel = orig_row["_tag"]
+                attr_sel = orig_row["_attr"]
+                if attr_sel == "_present":
+                    continue  # can't set canonical for presence-only rows
+                parts = raw_val.split()
+                cv = parts[0] if parts else raw_val
+                cu = parts[1].upper() if len(parts) > 1 else None
+                canonical_equipment_service.set_canonical_value(
+                    project_id,
+                    equipment_tag=tag_sel,
+                    attribute=attr_sel,
+                    value=cv,
+                    unit=cu,
+                    source_note="Tag Reconciliation override",
+                    actor=st.session_state.get("actor", "local_user"),
+                )
+                saved += 1
+            st.success(
+                f"✅ {saved} canonical value(s) saved. They now appear in "
+                "Equipment Document Search under **Canonical Values**."
+            )
+            st.rerun()
+
+    # Action buttons for selected tag
     action_tags = sorted(matrix)
     if action_tags:
         selected_action_tag = focus_tag if focus_tag in action_tags else action_tags[0]
@@ -632,12 +709,12 @@ def _render_value_comparison(project_id: str, selected: dict) -> None:
         ):
             show_tag_360(project_id, selected_action_tag)
 
-    # ── Set-canonical form ───────────────────────────────────────────────────
-    # Build flat options from matrix
+    # ── Set-canonical form for mismatches ────────────────────────────────────
     pair_options = [
         (tag, attr, src_vals)
         for tag in sorted(matrix)
         for attr, src_vals in sorted(matrix[tag].items())
+        if attr != "_present"
     ]
     mismatch_pairs = [(t, a, sv) for t, a, sv in pair_options if _row_status(t, a, sv)[0] == "mismatch"]
 
@@ -672,7 +749,10 @@ def _render_value_comparison(project_id: str, selected: dict) -> None:
                         source_note=note or None,
                         actor=st.session_state.get("actor", "local_user"),
                     )
-                    st.success(f"Canonical value saved: {tag_sel} · {attr_sel} = {raw_val}")
+                    st.success(
+                        f"Canonical value saved: {tag_sel} · {attr_sel} = {raw_val}. "
+                        "Visible in Equipment Document Search → Canonical Values."
+                    )
                     st.rerun()
 
 
@@ -853,6 +933,10 @@ def _step_three_approve(project_id: str) -> None:
         st.success(
             f"Approved {len(approved_ids)} mapping(s). "
             f"Output folder: `{Path(res.outputs['reconciled_csv']).parent.as_posix()}`"
+        )
+        st.info(
+            "💡 Approved canonical values from this reconciliation are visible in "
+            "**Equipment Document Search → Canonical Values** for each equipment tag."
         )
         _offer_downloads(res.outputs["reconciled_csv"], res.outputs["report"])
 
@@ -1069,6 +1153,9 @@ def render() -> None:
         st.info(
             "Resumed the latest reconcile run. Review the existing suggestions below."
         )
+        if st.button("← Restart / re-upload", key="tags_back_btn"):
+            _clear_tag_wizard_state(project_id)
+            st.rerun()
         _render_review_panels(project_id, raw)
         return
 
@@ -1078,5 +1165,9 @@ def render() -> None:
     raw = st.session_state.get(f"tag_last_result_{project_id}")
     if not raw:
         return
+
+    if st.button("← Restart / re-upload", key="tags_back_btn2"):
+        _clear_tag_wizard_state(project_id)
+        st.rerun()
 
     _render_review_panels(project_id, raw)

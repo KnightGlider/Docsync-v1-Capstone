@@ -19,26 +19,35 @@ def show_tag_360(project_id: str, tag: str) -> None:
     """
     data = tag_360_service.assemble(project_id, tag)
 
+    # Service returns keys: canonical, conflicts, document_facts,
+    # rfis, defects, actions, compare_runs
+    canonical = data.get("canonical") or []
+    conflicts = data.get("conflicts") or []
+    doc_facts = data.get("document_facts") or []
+    rfis = data.get("rfis") or []
+    defects = data.get("defects") or []
+    actions = data.get("actions") or []
+    compare_runs = data.get("compare_runs") or []
+
     # Header
     st.markdown(f"### `{tag}`")
-    if data.get("canonical_values"):
+    if canonical:
         st.success(
-            f"✓ Canonical record exists ({len(data['canonical_values'])} "
-            "attribute(s) verified)"
+            f"✓ Canonical record exists ({len(canonical)} attribute(s) verified)"
         )
-    if data.get("open_conflicts"):
-        st.error(f"⚠ {len(data['open_conflicts'])} open conflict(s)")
+    if conflicts:
+        st.error(f"⚠ {len(conflicts)} open conflict(s)")
 
     # Main tabs
     tab_vals, tab_docs, tab_rfi_def, tab_act_cmp = st.tabs(
         ["Values", "Documents", "RFIs & Defects", "Actions & Compare"]
     )
 
-    # Tab 1: Values (canonical + conflicts)
+    # Tab 1: Values (canonical + conflicts + all facts)
     with tab_vals:
-        if data.get("canonical_values"):
+        if canonical:
             st.subheader("Canonical Values")
-            for row in data["canonical_values"]:
+            for row in canonical:
                 status_badge(
                     f"{row.get('attribute', '?')}: {row.get('value', '?')}",
                     kind="success",
@@ -46,30 +55,42 @@ def show_tag_360(project_id: str, tag: str) -> None:
         else:
             st.info("No canonical values set yet.")
 
-        if data.get("open_conflicts"):
+        if conflicts:
             st.subheader("Open Conflicts")
-            for conflict in data["open_conflicts"]:
+            for conflict in conflicts:
                 st.warning(
-                    f"{conflict.get('attribute', '?')}: "
-                    f"{conflict.get('values', [])} "
+                    f"Conflicting values for **{conflict.get('attribute', '?')}** — "
+                    "open Equipment Document Search for details."
                 )
         else:
             st.caption("No conflicts.")
 
-        if data.get("raw_facts"):
+        if doc_facts:
             st.subheader("All Extracted Facts")
-            for fact in data["raw_facts"]:
+            for fact in doc_facts:
                 st.caption(
                     f"{fact.get('attribute', '?')}: {fact.get('value', '?')} "
-                    f"(from {fact.get('source_filename', '?')})"
+                    f"{fact.get('unit') or ''} "
+                    f"(from {fact.get('source_filename', '?')} "
+                    f"{fact.get('source_revision') or ''})"
                 )
 
-    # Tab 2: Documents
+    # Tab 2: Documents — derived from document_facts (unique source files)
     with tab_docs:
-        if data.get("documents"):
-            st.subheader("Linked Documents")
-            for doc in data["documents"]:
-                st.write(f"📄 {doc.get('filename', '?')} ({doc.get('revision', '—')})")
+        seen_docs: set[tuple[str, str]] = set()
+        unique_docs = []
+        for f in doc_facts:
+            key = (f.get("source_filename", ""), f.get("source_revision", ""))
+            if key not in seen_docs:
+                seen_docs.add(key)
+                unique_docs.append(f)
+        if unique_docs:
+            st.subheader("Source Documents")
+            for doc in unique_docs:
+                st.write(
+                    f"📄 {doc.get('source_filename', '?')} "
+                    f"({doc.get('source_revision', '—')})"
+                )
         else:
             st.info("No documents reference this tag.")
 
@@ -78,26 +99,27 @@ def show_tag_360(project_id: str, tag: str) -> None:
         col_a, col_b = st.columns(2)
 
         with col_a:
-            if data.get("rfis"):
+            if rfis:
                 st.subheader("RFIs")
-                for rfi in data["rfis"]:
+                for rfi in rfis:
                     st.write(f"🔵 {rfi.get('title', '?')} ({rfi.get('status', '?')})")
             else:
                 st.info("No RFIs reference this tag.")
 
         with col_b:
-            if data.get("defects"):
+            if defects:
                 st.subheader("Defects")
-                for defect in data["defects"]:
+                for defect in defects:
                     severity = defect.get("severity", "?")
                     kind_map = {
-                        "LOW": "muted",
-                        "MEDIUM": "warning",
-                        "HIGH": "warning",
-                        "CRITICAL": "critical",
+                        "Low": "muted",
+                        "Medium": "warning",
+                        "High": "warning",
+                        "Critical": "critical",
                     }
+                    desc = (defect.get("description") or "")[:50]
                     status_badge(
-                        f"{defect.get('description', '?')[:40]}... ({severity})",
+                        f"{desc} ({severity})",
                         kind=kind_map.get(severity, "info"),
                     )
             else:
@@ -108,20 +130,23 @@ def show_tag_360(project_id: str, tag: str) -> None:
         col_c, col_d = st.columns(2)
 
         with col_c:
-            if data.get("actions"):
+            if actions:
                 st.subheader("Actions")
-                for action in data["actions"]:
+                for action in actions:
                     st.write(f"⚡ {action.get('title', '?')} ({action.get('status', '?')})")
             else:
                 st.info("No actions reference this tag.")
 
         with col_d:
-            if data.get("compare_mentions"):
-                st.subheader("Compare Mentions")
-                for mention in data["compare_mentions"]:
-                    st.caption(f"Compare run: {mention.get('compare_id', '?')}")
+            if compare_runs:
+                st.subheader("Compare Runs")
+                for run in compare_runs:
+                    st.caption(
+                        f"Compare {run.get('compare_id', '?')} — "
+                        f"{run.get('text_diff_status', '?')}"
+                    )
             else:
-                st.info("No compare runs mention this tag.")
+                st.info("No compare runs for this project.")
 
     # Action bar: buttons to create/navigate
     st.divider()

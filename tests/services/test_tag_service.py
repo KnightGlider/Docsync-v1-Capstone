@@ -397,8 +397,9 @@ def test_approve_writes_audit_event(tmp_env, project_id):
         ),
     )
     events = audit_service.list_events(project_id=project_id)
-    assert len(events) == before + 1
-    assert events[0].event_type == "tag_approve"
+    assert len(events) >= before + 1
+    approve_events = [e for e in events if e.event_type == "tag_approve"]
+    assert len(approve_events) == 1
 
 
 def test_approve_empty_mapping_list_raises_validation(tmp_env, project_id):

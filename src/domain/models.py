@@ -145,6 +145,7 @@ class EquipmentDocumentFactRead(BaseModel):
     revision: str | None = None
     series_name: str | None = None
     placeholder_title: str | None = None
+    document_status: str | None = None
 
 
 class EquipmentConflictRecord(BaseModel):
@@ -519,6 +520,7 @@ class TimelineTaskCreate(BaseModel):
     blocking_note: str | None = None
     expected_unblock_date: date | None = None
     sort_order: int = 0
+    source_action_id: str | None = None
 
 
 class TimelineTaskPatch(BaseModel):

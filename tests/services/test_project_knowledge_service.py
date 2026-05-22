@@ -263,3 +263,54 @@ def test_collect_sources_reads_registered_documents(project_id):
         and "fire mode testing" in source.text
         for source in sources
     )
+
+
+def test_score_source_does_not_treat_are_as_compare_token(project_id):
+    """Regression: 'are' must be a stop word so 'Which RFIs are open?' does not
+    substring-match 'compare' and boost Revision Compare sources above RFI ones.
+
+    Specifically tests that:
+    1. 'are' is stripped as a stop word so it never becomes a search token
+    2. An RFI source scores higher than a Compare source for that query
+    """
+    from src.services.project_knowledge_service import (
+        KnowledgeSource,
+        _query_tokens,
+        _score_source,
+    )
+
+    query = "Which RFIs are open?"
+    tokens = _query_tokens(query)
+
+    # "are" must be stripped as a stop word — it substring-matches "compare"
+    assert "are" not in tokens, (
+        "'are' was not removed as a stop word; it will substring-match 'compare' "
+        "and falsely boost Revision Compare sources"
+    )
+
+    rfi_source = KnowledgeSource(
+        source_id="rfi:1",
+        source_type="rfi",
+        title="Open RFI: Duct sizing clarification",
+        citation="RFIs > RFI-001",
+        text="This RFI is open and awaiting response. Related to duct sizing for AHU-L03.",
+        metadata={},
+    )
+    compare_source = KnowledgeSource(
+        source_id="compare:1",
+        source_type="compare",
+        title="Revision compare cmp_abc123",
+        citation="Revision Compare > cmp_abc123",
+        text="Revision comparison of drawing RevA versus RevB. Text diff status: changed.",
+        metadata={},
+    )
+
+    rfi_score = _score_source(rfi_source, rfi_source.text.lower(), tokens, query.lower())
+    compare_score = _score_source(
+        compare_source, compare_source.text.lower(), tokens, query.lower()
+    )
+
+    assert rfi_score > compare_score, (
+        f"RFI source (score={rfi_score}) should rank above Compare source "
+        f"(score={compare_score}) for query '{query}'"
+    )

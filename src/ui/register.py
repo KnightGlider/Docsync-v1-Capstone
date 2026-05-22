@@ -1293,6 +1293,14 @@ def _render_equipment_in_file(project_id: str, doc) -> None:
         key=f"equipment_facts_save_{doc.document_id}",
         use_container_width=True,
     ):
+        # st.data_editor returns a DataFrame when given a list of dicts;
+        # convert back to list-of-dicts so .get() works correctly.
+        import pandas as _pd
+        _edited_rows = (
+            edited.to_dict("records")
+            if isinstance(edited, _pd.DataFrame)
+            else list(edited)
+        )
         payload = [
             {
                 "equipment_tag": row.get("Tag"),
@@ -1302,7 +1310,7 @@ def _render_equipment_in_file(project_id: str, doc) -> None:
                 "unit": row.get("Unit"),
                 "evidence": row.get("Evidence"),
             }
-            for row in edited
+            for row in _edited_rows
             if row.get("Keep", True)
         ]
         try:
@@ -1316,7 +1324,20 @@ def _render_equipment_in_file(project_id: str, doc) -> None:
             st.error(exc.message)
         else:
             st.success("Reviewed equipment facts saved.")
-            st.rerun()
+            first_saved_tag = next(
+                (r["equipment_tag"] for r in payload if r.get("equipment_tag")), None
+            )
+            if first_saved_tag and st.button(
+                "→ View in Equipment Document Search",
+                key=f"post_fact_save_jump_{doc.document_id}",
+            ):
+                navigate_with_prefill(
+                    "Equipment Document Search",
+                    "eqdoc_prefill",
+                    {"equipment_tag": first_saved_tag},
+                )
+            else:
+                st.rerun()
 
 
 def _equipment_editor_rows(doc, facts) -> list[dict[str, Any]]:

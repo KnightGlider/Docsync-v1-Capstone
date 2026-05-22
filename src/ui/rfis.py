@@ -333,7 +333,9 @@ def _render_close_panel(project_id: str, row: dict, key_scope: str) -> None:
             return
         st.session_state[f"{key_prefix}_intent"] = False
         st.success("RFI closed.")
-        st.rerun()
+        if st.button("→ Back to open RFIs", key=f"rfi_back_open_{row['rfi_id']}"):
+            set_page_filters("rfis", {"status_filter": "Open"})
+            st.rerun()
 
 
 def _render_email_draft(row: dict) -> None:
@@ -394,6 +396,51 @@ def _render_detail(project_id: str, rows: list[dict], key: str) -> None:
             st.caption(f"Equipment tag: `{row['related_equipment_tag']}`")
         if row.get("related_drawing_id"):
             st.caption(f"Drawing id: `{row['related_drawing_id']}`")
+        # Quick status chips — one-click transitions
+        _rfi_status = row["status"]
+        _rfi_id = row["rfi_id"]
+        _chip_cols = st.columns(3)
+        if _rfi_status == "Open" and _chip_cols[0].button(
+            "▶ In Progress", key=f"rfi_chip_ip_{_rfi_id}", use_container_width=True
+        ):
+            try:
+                rfi_service.patch_rfi(
+                    project_id, _rfi_id,
+                    RfiPatch(status="In Progress"),
+                    actor=config.settings.default_actor,
+                )
+                st.rerun()
+            except AppError as exc:
+                st.error(exc.message)
+        if _rfi_status == "In Progress" and _chip_cols[1].button(
+            "✅ Answered", key=f"rfi_chip_ans_{_rfi_id}", use_container_width=True
+        ):
+            try:
+                rfi_service.patch_rfi(
+                    project_id, _rfi_id,
+                    RfiPatch(status="Answered"),
+                    actor=config.settings.default_actor,
+                )
+                st.rerun()
+            except AppError as exc:
+                st.error(exc.message)
+        if _rfi_status not in ("Closed", "Answered") and _chip_cols[2].button(
+            "🔒 Close", key=f"rfi_chip_close_{_rfi_id}", use_container_width=True
+        ):
+            try:
+                rfi_service.patch_rfi(
+                    project_id, _rfi_id,
+                    RfiPatch(
+                        status="Closed",
+                        closed_date=date.today(),
+                        closed_by=config.settings.default_actor,
+                    ),
+                    actor=config.settings.default_actor,
+                )
+                st.rerun()
+            except AppError as exc:
+                st.error(exc.message)
+
         _render_email_draft(row)
         _render_status_update(project_id, row, key)
         _render_close_panel(project_id, row, key)

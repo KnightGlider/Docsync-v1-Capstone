@@ -572,6 +572,7 @@ def upload_attachment(
     file_bytes: bytes,
     label: str = "",
     category: str = "certificates",
+    item_id: str | None = None,
     actor: str = "local_user",
 ) -> str:
     """Save a supporting document and attach it to the session. Returns upload_id."""
@@ -610,6 +611,7 @@ def upload_attachment(
                 stored_path=str(target),
                 label=label.strip() or None,
                 category=category,
+                item_id=item_id or None,
                 created_at=now,
             )
         )
@@ -627,6 +629,20 @@ def upload_attachment(
             conn=conn,
         )
     return upload_id
+
+
+def list_attachments_for_item(session_id: str, item_id: str) -> list[dict]:
+    """Return all uploads that are linked to a specific checklist item."""
+    with get_conn() as conn:
+        rows = conn.execute(
+            select(comm_session_uploads)
+            .where(
+                comm_session_uploads.c.session_id == session_id,
+                comm_session_uploads.c.item_id == item_id,
+            )
+            .order_by(comm_session_uploads.c.created_at)
+        ).mappings().fetchall()
+    return [dict(r) for r in rows]
 
 
 def delete_attachment(upload_id: str) -> None:
@@ -666,10 +682,10 @@ def export_docx(session_id: str) -> bytes:
     sess = get_session(session_id)
     doc = Document()
 
-    # --- Page layout ---
+    # --- Page layout (Letter 8.5" × 11", 1" margins → 6.5" content width) ---
     section = doc.sections[0]
-    section.page_width = int(12240)
-    section.page_height = int(15840)
+    section.page_width = Inches(8.5)
+    section.page_height = Inches(11)
     section.left_margin = Inches(1)
     section.right_margin = Inches(1)
 
@@ -716,9 +732,9 @@ def export_docx(session_id: str) -> bytes:
 
     doc.add_paragraph()
 
-    # --- Checklist table ---
-    col_widths = [Inches(3.2), Inches(0.8), Inches(0.8), Inches(1.2), Inches(1.5), Inches(1.5)]
-    headers = ["Checkpoint", "Required", "Type", "Result", "Measured Value", "Comment"]
+    # --- Checklist table (fits 6.5" content width: 2.5+0.5+0.7+0.6+1.0+1.2=6.5") ---
+    col_widths = [Inches(2.5), Inches(0.5), Inches(0.7), Inches(0.6), Inches(1.0), Inches(1.2)]
+    headers = ["Checkpoint", "Req'd", "Type", "Result", "Measured Value", "Comment"]
     tbl = doc.add_table(rows=1, cols=6)
     tbl.style = "Table Grid"
 
@@ -726,6 +742,7 @@ def export_docx(session_id: str) -> bytes:
     hdr_cells = tbl.rows[0].cells
     for i, (cell, header) in enumerate(zip(hdr_cells, headers)):
         cell.text = header
+        cell.width = col_widths[i]
         run = cell.paragraphs[0].runs[0]
         run.bold = True
         run.font.size = Pt(9)
@@ -766,22 +783,29 @@ def export_docx(session_id: str) -> bytes:
         result = item.get("result_type")
         result_colour = _RESULT_COLOURS.get(result or "", "000000") if result else None
 
-        cells[0].text = item["label"]
-        cells[0].paragraphs[0].runs[0].font.size = Pt(8)
-        cells[1].text = "Yes" if item.get("required") else "No"
-        cells[1].paragraphs[0].runs[0].font.size = Pt(8)
-        cells[2].text = item.get("checkpoint_type", "").replace("_", " ").title()
-        cells[2].paragraphs[0].runs[0].font.size = Pt(8)
-        result_run = cells[3].paragraphs[0].add_run(result or "—")
+        def _set_cell(cell, text: str, width, bold: bool = False) -> None:
+            cell.text = str(text)
+            cell.width = width
+            run = cell.paragraphs[0].runs[0]
+            run.font.size = Pt(8)
+            run.bold = bold
+
+        _set_cell(cells[0], item["label"], col_widths[0])
+        _set_cell(cells[1], "Yes" if item.get("required") else "No", col_widths[1])
+        _set_cell(cells[2], item.get("checkpoint_type", "").replace("_", " ").title(), col_widths[2])
+
+        # Result cell — set text then style existing run (avoids duplicate runs)
+        cells[3].text = result or "—"
+        cells[3].width = col_widths[3]
+        result_run = cells[3].paragraphs[0].runs[0]
         result_run.bold = bool(result)
         result_run.font.size = Pt(8)
         if result_colour and result:
             r, g, b = tuple(int(result_colour[i:i+2], 16) for i in (0, 2, 4))
             result_run.font.color.rgb = RGBColor(r, g, b)
-        cells[4].text = item.get("measured_value") or ""
-        cells[4].paragraphs[0].runs[0].font.size = Pt(8)
-        cells[5].text = item.get("comment") or ""
-        cells[5].paragraphs[0].runs[0].font.size = Pt(8)
+
+        _set_cell(cells[4], item.get("measured_value") or "", col_widths[4])
+        _set_cell(cells[5], item.get("comment") or "", col_widths[5])
 
         # Shade failed rows lightly
         if result == "Fail":
@@ -869,8 +893,16 @@ def _export_text_fallback(session_id: str) -> str:
 
 
 def export_zip(session_id: str) -> bytes:
-    """Return a ZIP containing the DOCX checklist + all uploaded supporting docs."""
+    """Return a ZIP containing the DOCX checklist + all uploaded supporting docs.
+
+    Includes:
+    - checklist_{area}.docx           — filled checklist
+    - attachments/{filename}          — session-specific uploads (markups, photos)
+    - project_certs/{filename}        — project-level calibration certs from
+                                        Equipment Attachments page
+    """
     sess = get_session(session_id)
+    project_id = sess.get("project_id", "")
     area_slug = (
         sess.get("area_or_system", "session")
         .replace(" ", "_")
@@ -880,9 +912,24 @@ def export_zip(session_id: str) -> bytes:
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
         zf.writestr(f"checklist_{area_slug}.docx", docx_bytes)
+        # Session-specific attachments (markups, photos, etc.)
         for upl in sess.get("uploads", []):
             path = Path(upl["stored_path"])
             if path.exists():
                 zf.write(path, arcname=f"attachments/{upl['filename']}")
+        # Project-level calibration certs from Equipment Attachments page
+        if project_id:
+            try:
+                from src.services import equipment_attachment_service as _ea_svc
+
+                for cert in _ea_svc.list(project_id):
+                    cert_path = Path(cert.get("stored_path", ""))
+                    if cert_path.exists():
+                        zf.write(
+                            cert_path,
+                            arcname=f"project_certs/{cert['filename']}",
+                        )
+            except Exception:
+                pass  # Never let cert bundling crash the export
     buf.seek(0)
     return buf.read()

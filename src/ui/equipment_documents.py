@@ -481,6 +481,26 @@ def _render_document_groups(
             series = escape(first.series_name or "Unfiled")
             rev = escape(first.revision or "—")
 
+            # Source freshness badge based on document status
+            _doc_status = first.document_status or ""
+            if _doc_status == "Superseded":
+                _freshness_badge = (
+                    '<span style="background:#FEF3C7;color:#92400E;border:1px solid #F59E0B;'
+                    'border-radius:4px;padding:1px 6px;font-size:0.7rem;margin-left:6px">Superseded</span>'
+                )
+            elif _doc_status == "Void":
+                _freshness_badge = (
+                    '<span style="background:#FEE2E2;color:#991B1B;border:1px solid #EF4444;'
+                    'border-radius:4px;padding:1px 6px;font-size:0.7rem;margin-left:6px">Void</span>'
+                )
+            elif _doc_status in ("For Construction", "Issued"):
+                _freshness_badge = (
+                    '<span style="background:#D1FAE5;color:#065F46;border:1px solid #10B981;'
+                    'border-radius:4px;padding:1px 6px;font-size:0.7rem;margin-left:6px">Current</span>'
+                )
+            else:
+                _freshness_badge = ""
+
             doc_icon = (
                 '<svg class="ds-equip-doc-icon" viewBox="0 0 16 16" fill="none">'
                 '<rect x="2" y="1" width="10" height="14" rx="1.5" stroke="currentColor" stroke-width="1.5"/>'
@@ -525,7 +545,7 @@ def _render_document_groups(
                 f'      {doc_icon}',
                 f'      <span class="ds-equip-doc-name" title="{fname}">{fname}</span>',
                 f'      <span class="ds-equip-doc-series">{series}</span>',
-                f'      <span class="ds-equip-doc-rev">Rev {rev}</span>',
+                f'      <span class="ds-equip-doc-rev">Rev {rev}</span>{_freshness_badge}',
                 '    </div>',
                 '    <table class="ds-equip-fact-table">',
                 '      <colgroup>',

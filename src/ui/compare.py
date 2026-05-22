@@ -35,6 +35,7 @@ from src.services import (
     canonical_equipment_service,
     compare_service,
     local_ai_service,
+    register_service,
 )
 from src.ui import _ai
 from src.ui._components import navigate_with_prefill
@@ -191,6 +192,8 @@ def _render_picker(project_id: str) -> None:
         st.session_state[f"cmp_last_result_{project_id}"] = result.model_dump()
         st.session_state["cmp_last_left_label"] = labels[left]
         st.session_state["cmp_last_right_label"] = labels[right]
+        right_vs = next((v for v in versions if v.version_id == right), None)
+        st.session_state["cmp_last_right_doc_id"] = right_vs.document_id if right_vs else None
 
 
 def _render_result(project_id: str) -> None:
@@ -378,7 +381,12 @@ def _render_compare_review_panel(
         )
 
         right_label = st.session_state.get("cmp_last_right_label", "")
-        _render_equipment_review(project_id, compare_id, rows, right_label=right_label)
+        right_doc_id = st.session_state.get("cmp_last_right_doc_id")
+        _render_equipment_review(
+            project_id, compare_id, rows,
+            right_label=right_label,
+            right_doc_id=right_doc_id,
+        )
 
         ready = _ai.render_ai_status(compact=True)
         if not ready:
@@ -457,6 +465,7 @@ def _render_equipment_review(
     compare_id: str,
     rows: list[dict[str, str]],
     right_label: str = "",
+    right_doc_id: str | None = None,
 ) -> None:
     if not rows:
         st.info(
@@ -533,6 +542,33 @@ def _render_equipment_review(
                 {"equipment_tag": tag},
             )
 
+    # ── Save extracted airflow to Equipment Document Search ──────────────────
+    if right_doc_id and rows:
+        saveable = [r for r in rows if r["right_airflow"] not in {"TBD", ""}]
+        if saveable:
+            save_key = f"cmp_save_eqdoc_{compare_id}"
+            if st.button(
+                "💾  Save extracted airflow to Equipment Document Search",
+                key=save_key,
+                help=(
+                    "Writes the right-revision airflow values into Equipment Document "
+                    "Search so they appear when you click an equipment tag button. "
+                    "Existing facts for this document are merged (not wiped)."
+                ),
+            ):
+                _merge_compare_facts_to_document(
+                    project_id,
+                    right_doc_id,
+                    saveable,
+                    compare_id=compare_id,
+                    actor=st.session_state.get("actor", "local_user"),
+                )
+                st.success(
+                    f"Saved airflow for {len(saveable)} equipment tag(s) to "
+                    "Equipment Document Search."
+                )
+                st.rerun()
+
     # ── Save as canonical ────────────────────────────────────────────────────
     # Offer "Save as canonical" for Changed / needs-review rows
     save_candidates = [
@@ -587,12 +623,14 @@ def _render_equipment_review(
                         st.success(f"Canonical value saved for {saved} equipment tag(s).")
                         st.rerun()
 
-    _render_uncertain_equipment_checklist(compare_id, rows)
+    _render_uncertain_equipment_checklist(compare_id, rows, project_id=project_id, right_doc_id=right_doc_id)
 
 
 def _render_uncertain_equipment_checklist(
     compare_id: str,
     rows: list[dict[str, str]],
+    project_id: str = "",
+    right_doc_id: str | None = None,
 ) -> None:
     uncertain = [
         row
@@ -662,6 +700,105 @@ def _render_uncertain_equipment_checklist(
     )
     checked_count = int(edited["Checked?"].sum()) if not edited.empty else 0
     st.caption(f"{checked_count} of {len(uncertain)} uncertain row(s) checked.")
+
+    if right_doc_id and project_id and not edited.empty:
+        if st.button(
+            "💾  Save confirmed values to Equipment Document Search",
+            key=f"cmp_save_confirmed_{compare_id}",
+            disabled=checked_count == 0,
+            help=(
+                "Saves the 'True right value' for all ticked rows into Equipment "
+                "Document Search. Only ticked rows with a non-empty true value are saved."
+            ),
+        ):
+            confirmed_rows = []
+            for _, row in edited[edited["Checked?"] == True].iterrows():  # noqa: E712
+                tag = str(row.get("Equipment", "")).strip().upper()
+                true_right = str(row.get("True right value", "")).strip()
+                if not tag or not true_right:
+                    continue
+                parts = true_right.split()
+                val = parts[0] if parts else true_right
+                unit = parts[1].upper() if len(parts) > 1 else None
+                confirmed_rows.append(
+                    {
+                        "equipment_tag": tag,
+                        "attribute": "airflow",
+                        "value": val,
+                        "unit": unit,
+                        "evidence": f"Manual double-check from Compare {compare_id}",
+                    }
+                )
+            if confirmed_rows:
+                _merge_compare_facts_to_document(
+                    project_id,
+                    right_doc_id,
+                    confirmed_rows,
+                    compare_id=compare_id,
+                    actor=st.session_state.get("actor", "local_user"),
+                )
+                st.success(
+                    f"Saved confirmed values for {len(confirmed_rows)} equipment "
+                    "tag(s) to Equipment Document Search."
+                )
+                st.rerun()
+            else:
+                st.warning("No ticked rows had a non-empty 'True right value' to save.")
+
+
+def _merge_compare_facts_to_document(
+    project_id: str,
+    right_doc_id: str,
+    rows: list[dict[str, str]],
+    compare_id: str,
+    actor: str,
+) -> None:
+    """Merge compare-extracted airflow rows into Equipment Document Search facts.
+
+    Loads existing facts for *right_doc_id*, overlays the new rows keyed on
+    (equipment_tag, attribute), then calls ``save_equipment_facts_for_document``
+    with the merged list.  This avoids wiping manually reviewed facts that were
+    indexed from the original document upload.
+    """
+    existing = register_service.list_equipment_facts_for_document(project_id, right_doc_id)
+    # Build a dict keyed on (tag, attribute) from existing facts
+    merged: dict[tuple[str, str], dict] = {
+        (f.equipment_tag, f.attribute): {
+            "equipment_tag": f.equipment_tag,
+            "attribute": f.attribute,
+            "value": f.value,
+            "unit": f.unit,
+            "evidence": f.evidence,
+        }
+        for f in existing
+    }
+    for row in rows:
+        tag = str(row.get("equipment_tag") or "").strip().upper()
+        if not tag:
+            continue
+        raw_val = str(row.get("right_airflow") or row.get("value") or "").strip()
+        if not raw_val or raw_val == "TBD":
+            continue
+        parts = raw_val.split()
+        val = parts[0]
+        unit = parts[1].upper() if len(parts) > 1 else None
+        evidence = (
+            row.get("evidence")
+            or f"Extracted from Compare {compare_id}"
+        )
+        merged[(tag, "airflow")] = {
+            "equipment_tag": tag,
+            "attribute": "airflow",
+            "value": val,
+            "unit": unit,
+            "evidence": evidence,
+        }
+    register_service.save_equipment_facts_for_document(
+        project_id,
+        right_doc_id,
+        list(merged.values()),
+        actor=actor,
+    )
 
 
 def _normalise_equipment_rows(raw_rows: list[dict[str, Any]]) -> list[dict[str, str]]:

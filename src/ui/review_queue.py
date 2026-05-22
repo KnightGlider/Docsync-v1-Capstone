@@ -107,6 +107,21 @@ def render() -> None:
         unsafe_allow_html=True,
     )
 
+    # Hydrate dismissed/snoozed state from the DB so it survives page refresh.
+    hidden = review_queue_service.get_hidden_entity_ids(project_id)
+    if hidden:
+        dk = _dismissed_key(project_id)
+        sk = _snoozed_key(project_id)
+        dismissed = set(st.session_state.get(dk, set()))
+        snoozed = dict(st.session_state.get(sk, {}))
+        for entity_id, row in hidden.items():
+            if row["action"] == "dismiss":
+                dismissed.add(entity_id)
+            elif row["action"] == "snooze" and row.get("snooze_until"):
+                snoozed[entity_id] = row["snooze_until"]
+        st.session_state[dk] = dismissed
+        st.session_state[sk] = snoozed
+
     items = review_queue_service.get_attention_items(project_id)
     items = _filter_hidden_items(items, project_id)
 
@@ -139,6 +154,7 @@ def render() -> None:
             for item_id in rendered_ids:
                 if st.session_state.get(f"rq_sel_{item_id}"):
                     dismissed.add(item_id)
+                    review_queue_service.dismiss_item(project_id, item_id)
             st.session_state[dk] = dismissed
             st.rerun()
 
@@ -178,7 +194,10 @@ def _render_group(
                 }.get(sev, "info")
                 status_badge(sev.title(), kind)
             col_title.write(item["title"])
-            col_title.caption(_item_excerpt(item))
+            if item.get("inclusion_rule"):
+                col_title.caption(f"💡 {item['inclusion_rule']}")
+            elif _item_excerpt(item):
+                col_title.caption(_item_excerpt(item))
             with col_action:
                 action_cols = st.columns(3)
                 if action_cols[0].button(
@@ -190,13 +209,17 @@ def _render_group(
                         "RFI": "rfis_prefill",
                         "Defect": "defects_prefill",
                         "Action": "actions_prefill",
+                        "Conflict": "eqdoc_prefill",
                     }.get(category, "rfis_prefill")
                     # Send entity_id so destination page can pre-select the exact record.
                     # status_filter="All" ensures the record is visible regardless of
                     # the page's current filter setting.
-                    _prefill_data: dict = {"entity_id": item["entity_id"]}
-                    if category in ("RFI", "Defect"):
-                        _prefill_data["status_filter"] = "All"
+                    if category == "Conflict":
+                        _prefill_data: dict = {"equipment_tag": item["entity_id"]}
+                    else:
+                        _prefill_data = {"entity_id": item["entity_id"]}
+                        if category in ("RFI", "Defect"):
+                            _prefill_data["status_filter"] = "All"
                     navigate_with_prefill(item["jump_page"], _prefill_key, _prefill_data)
                 with action_cols[1]:
                     with st.popover("Dismiss"):
@@ -218,6 +241,10 @@ def _render_group(
                             reasons = dict(st.session_state.get(rk, {}))
                             reasons[item_id] = reason.strip()
                             st.session_state[rk] = reasons
+                            # Persist to DB so dismiss survives browser refresh
+                            review_queue_service.dismiss_item(
+                                project_id, item_id, reason=reason.strip() or None
+                            )
                             st.rerun()
                 with action_cols[2]:
                     with st.popover("Snooze"):
@@ -235,5 +262,9 @@ def _render_group(
                             snoozed = dict(st.session_state.get(sk, {}))
                             snoozed[item_id] = snooze_until.isoformat()
                             st.session_state[sk] = snoozed
+                            # Persist to DB so snooze survives browser refresh
+                            review_queue_service.snooze_item(
+                                project_id, item_id, snooze_until.isoformat()
+                            )
                             st.rerun()
     return rendered_ids

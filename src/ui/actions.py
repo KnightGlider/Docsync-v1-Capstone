@@ -24,7 +24,7 @@ from src.infrastructure.fmt import is_overdue
 from src.domain.errors import AppError
 from src.domain.models import ActionCreate, ActionPatch
 from src.infrastructure.fmt import fmt_date_au
-from src.services import action_service
+from src.services import action_service, timeline_service
 from src.ui._components import (
     get_page_filters,
     navigate_with_prefill,
@@ -263,6 +263,10 @@ def _filters_toolbar() -> dict:
     if prefill.get("status_filter"):
         saved = {**saved, "status_filter": prefill["status_filter"]}
         set_page_filters("actions", saved)
+    show_mine = st.checkbox(
+        f"Show only mine ({config.settings.default_actor})",
+        key="actions_f_mine",
+    )
     col_status, col_priority, col_trade, col_assignee = st.columns(4)
     status_options = ("(any)", *_STATUS_OPTIONS)
     status_default = saved.get("status_filter", "(any)")
@@ -280,11 +284,20 @@ def _filters_toolbar() -> dict:
         "Trade", options=("(any)", *_TRADE_OPTIONS), key="actions_f_trade"
     )
     with col_assignee:
-        assignee_filter = person_picker(
-            st.session_state.get("sel_project_id", ""),
-            key="act_owner_filter",
-            label="Assignee",
-        )
+        if show_mine:
+            st.text_input(
+                "Assignee",
+                value=config.settings.default_actor,
+                disabled=True,
+                key="act_owner_filter_mine",
+            )
+            assignee_filter: str | None = config.settings.default_actor
+        else:
+            assignee_filter = person_picker(
+                st.session_state.get("sel_project_id", ""),
+                key="act_owner_filter",
+                label="Assignee",
+            )
     source_filter = st.radio(
         "Source",
         ["All", "From Compare", "From Document", "Manual"],
@@ -432,6 +445,47 @@ def _render_detail(project_id: str, rows: list[dict]) -> None:
                         "register_prefill",
                         {"document_id": selected["source_document_id"]},
                     )
+        # Linked Timeline Tasks — show existing links or offer to create one
+        linked_tasks = timeline_service.list_tasks_for_action(
+            project_id, selected["action_id"]
+        )
+        with st.expander(
+            f"Linked timeline tasks ({len(linked_tasks)})", expanded=bool(linked_tasks)
+        ):
+            if linked_tasks:
+                for task in linked_tasks:
+                    tcol_a, tcol_b = st.columns([3, 1])
+                    tcol_a.write(
+                        f"📅 **{task['title']}** "
+                        f"({task['start_date']} → {task['end_date']}) "
+                        f"· {task['status']}"
+                    )
+                    if tcol_b.button(
+                        "Go to Timeline",
+                        key=f"action_goto_tl_{task['task_id']}",
+                        use_container_width=True,
+                    ):
+                        navigate_with_prefill(
+                            "Project Timeline",
+                            "timeline_prefill",
+                            {"task_id": task["task_id"]},
+                        )
+            else:
+                st.caption("No timeline tasks linked to this action.")
+                if st.button(
+                    "＋ Create Timeline Task from this action",
+                    key=f"action_create_tl_{selected['action_id']}",
+                ):
+                    navigate_with_prefill(
+                        "Project Timeline",
+                        "timeline_prefill",
+                        {
+                            "source_action_id": selected["action_id"],
+                            "title": selected["title"],
+                            "priority": selected.get("priority", "Medium"),
+                        },
+                    )
+
         if st.button("Convert to RFI", key=f"action_to_rfi_{selected['action_id']}"):
             navigate_with_prefill(
                 "RFIs",
