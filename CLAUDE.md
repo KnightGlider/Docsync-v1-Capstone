@@ -61,7 +61,7 @@ changes.
 | 16 | Alternative AI backends — `gemini_ai_service` (Google Gemini API) + `anthropic_ai_service` (Anthropic API) | ✅ done | covered in AI svc tests | backends + config |
 | 17 | `timeline_service` + Project Timeline page (multi-team Gantt, checklists, bottleneck tracking) | ✅ done | UI smoke | service + smoke tested |
 
-Overall suite: **539 passed** (506 pre-wave + 33 new tests from parallel plan).
+Overall suite: **552 passed** (539 pre-wave + 13 new tests from Repair & QoL Wave plan).
 UX Phases 1-5 fully implemented (service layer by Claude parallel Haiku agents
 + UI wiring by Codex). Performance fixes P1-A through P2-E and P3-A through
 P4-C are all applied (see below). 7 UI tests are pre-existing flaky due to
@@ -580,6 +580,34 @@ this pass:
     duplicate session; Procurement copy-as-text; Tags approved map CSV;
     Project Knowledge pinned Q&A carry-over; Timeline team-colour Gantt toggle;
     AI Assistant context preview panel.
+
+- **Repair & QoL Wave fully shipped (2026-05-23).** All 19 tasks from the
+  valiant-sleeping-dragon plan were confirmed complete (Wave 1 critical fixes +
+  Wave 2 workflow connectivity + Wave 3 polish). Implementations were already in
+  the codebase; this pass added the 3 missing Wave 1/2 test files:
+  `test_tag_360_drawer.py` (drawer key alignment), `test_review_queue_deep_links.py`
+  (Conflict→eqdoc_prefill routing + inclusion_rule), and `test_action_timeline_nav.py`
+  (list_tasks_for_action + actions page expander smoke). 13 new tests pass.
+  Key features now verified: Equipment 360° modal renders all 7 sections, 4-digit
+  airflow values (`2700 L/s`) are captured, tag wizard Back button clears all state,
+  tag approval promotes canonical values, Review Queue dismissals survive refresh,
+  Conflict deep links navigate to Equipment Document Search, Action ↔ Timeline
+  navigation is bidirectional, commissioning clone auto-selects new template and
+  Use→Fill jumps directly to Fill tab, export preflight warns on unanswered required
+  items, inclusion_rule explains every Review Queue item, source freshness badges
+  shown in Equipment Document Search, quick status chips on RFIs/Defects, "Show only
+  mine" filter in Action Register.
+
+- **QoL Wave 2 service layer shipped (2026-05-22/23).** 7 Track A tasks via
+  subagent-driven development: `saved_views` + `project_last_seen` schema tables,
+  `SavedView` + `GlobalSearchResult` domain models, `links_service` (G1 related
+  items), `saved_views_service` (P1 filter views), `patch_many` on rfi/defect/action
+  services (P2 bulk edits), `whatsnew_service` (T1 bell buckets), `global_search_service`
+  (C1 cross-entity search). Track B UI wiring (Tasks 8–16) pending Codex.
+
+- **Wave 3 QoL instructions written (2026-05-22/23).** ~100 per-page features
+  documented in `docs/ANTIGRAVITY_WAVE3_INSTRUCTIONS.md` for Antigravity agent.
+  Schema-gated items flagged 🔴 NEEDS SCHEMA require Claude involvement first.
 
 Items deliberately deferred (with rationale) are listed in
 `AUDIT_AND_REMEDIATION.md §3` — most importantly the audit-first FS
