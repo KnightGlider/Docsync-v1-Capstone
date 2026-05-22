@@ -61,7 +61,7 @@ changes.
 | 16 | Alternative AI backends — `gemini_ai_service` (Google Gemini API) + `anthropic_ai_service` (Anthropic API) | ✅ done | covered in AI svc tests | backends + config |
 | 17 | `timeline_service` + Project Timeline page (multi-team Gantt, checklists, bottleneck tracking) | ✅ done | UI smoke | service + smoke tested |
 
-Overall suite: **552 passed** (539 pre-wave + 13 new tests from Repair & QoL Wave plan).
+Overall suite: **582 passed** (552 pre-wave + 30 new tests from Antigravity Wave 3 UI pass).
 UX Phases 1-5 fully implemented (service layer by Claude parallel Haiku agents
 + UI wiring by Codex). Performance fixes P1-A through P2-E and P3-A through
 P4-C are all applied (see below). 7 UI tests are pre-existing flaky due to
