@@ -27,6 +27,8 @@ def apply_migrations(engine: Engine | None = None) -> None:
     _ensure_review_queue_dismissals(engine)
     _ensure_performance_indexes(engine)
     _ensure_compare_runs_tags_mentioned(engine)
+    _ensure_saved_views(engine)
+    _ensure_project_last_seen(engine)
 
 
 def _ensure_document_ai_priority(engine: Engine) -> None:
@@ -348,3 +350,46 @@ def _ensure_compare_runs_tags_mentioned(engine: Engine) -> None:
         return
     with engine.begin() as conn:
         conn.execute(text("ALTER TABLE compare_runs ADD COLUMN tags_mentioned TEXT"))
+
+
+def _ensure_saved_views(engine: Engine) -> None:
+    """Create saved_views table for existing DBs that predate Wave 2."""
+    existing = set(inspect(engine).get_table_names())
+    if "saved_views" in existing:
+        return
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                "CREATE TABLE IF NOT EXISTS saved_views ("
+                "view_id TEXT PRIMARY KEY, "
+                "project_id TEXT NOT NULL REFERENCES projects(project_id) ON DELETE CASCADE, "
+                "page_key TEXT NOT NULL, "
+                "label TEXT NOT NULL, "
+                "filters TEXT NOT NULL, "
+                "created_by TEXT NOT NULL, "
+                "created_at TEXT NOT NULL)"
+            )
+        )
+        conn.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS ix_saved_views_project_page "
+                "ON saved_views(project_id, page_key)"
+            )
+        )
+
+
+def _ensure_project_last_seen(engine: Engine) -> None:
+    """Create project_last_seen table for existing DBs that predate Wave 2."""
+    existing = set(inspect(engine).get_table_names())
+    if "project_last_seen" in existing:
+        return
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                "CREATE TABLE IF NOT EXISTS project_last_seen ("
+                "project_id TEXT NOT NULL, "
+                "actor TEXT NOT NULL, "
+                "seen_at TEXT NOT NULL, "
+                "PRIMARY KEY (project_id, actor))"
+            )
+        )

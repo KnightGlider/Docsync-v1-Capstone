@@ -5,6 +5,7 @@ CHECK constraints carry the controlled vocabularies in src/domain/enums.py.
 
 from __future__ import annotations
 
+import sqlalchemy as sa
 from sqlalchemy import (
     CheckConstraint,
     Column,
@@ -803,4 +804,35 @@ action_items = Table(
     ),
     Index("ix_action_items_project_status", "project_id", "status"),
     Index("ix_action_items_source_compare", "source_compare_id"),
+)
+
+# --- saved_views -----------------------------------------------------------
+
+saved_views = Table(
+    "saved_views",
+    metadata,
+    Column("view_id", Text, primary_key=True),
+    Column(
+        "project_id",
+        Text,
+        ForeignKey("projects.project_id", ondelete="CASCADE"),
+        nullable=False,
+    ),
+    Column("page_key", Text, nullable=False),
+    Column("label", Text, nullable=False),
+    Column("filters", Text, nullable=False),  # JSON blob
+    Column("created_by", Text, nullable=False),
+    Column("created_at", Text, nullable=False),
+    Index("ix_saved_views_project_page", "project_id", "page_key"),
+)
+
+# --- project_last_seen -----------------------------------------------------
+
+project_last_seen = Table(
+    "project_last_seen",
+    metadata,
+    Column("project_id", Text, nullable=False),
+    Column("actor", Text, nullable=False),
+    Column("seen_at", Text, nullable=False),
+    sa.PrimaryKeyConstraint("project_id", "actor"),
 )
