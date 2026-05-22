@@ -463,9 +463,9 @@ UI smoke tests (render-level) for G2, P2, P3, T3 are embedded in existing page s
 **Wave 2 is broken into two tracks:**
 
 **Track A — Service + schema (can start immediately):**  
-G1 (links_service) → P1 (saved_views) → T1 (whatsnew + project_last_seen) → C1 (global_search)
+G1 (links_service) → P1 (saved_views) → P2 service helpers (`patch_many_defects`, `patch_many_rfis`, `patch_many_actions`) → T1 (whatsnew + project_last_seen) → C1 (global_search)
 
-**Track B — Pure UI (can start immediately, parallel to Track A):**  
-G2 (breadcrumb) → P2 (bulk actions UI only, after `patch_many_*` in Track A prep) → P3 (undo buffer) → T2 (empty states) → T3 (confirm summaries) → F1 (photo reorder) → F2 (density toggle)
+**Track B — Pure UI (can start after Track A P2 service helpers land):**  
+G2 (breadcrumb) → P2 UI (bulk selection + footer bar, wires to Track A helpers) → P3 (undo buffer) → T2 (empty states) → T3 (confirm summaries) → F1 (photo reorder) → F2 (density toggle)
 
-Track A and Track B have no blocking dependency between them — Track B can proceed with stubs where it would normally call new services, then be wired once Track A lands.
+Track A must complete P2 service helpers before Track B wires up the bulk-action UI. All other Track B items (G2, P3, T2, T3, F1, F2) have no service dependency and can start in parallel with Track A.
