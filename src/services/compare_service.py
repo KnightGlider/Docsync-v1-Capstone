@@ -461,6 +461,13 @@ def compare_versions(
             payload, indent=2, default=str, ensure_ascii=False
         )
 
+        all_tags = sorted({
+            row["equipment_tag"]
+            for row in equipment_airflow_comparison
+            if row.get("equipment_tag")
+        })
+        tags_str = ",".join(all_tags) if all_tags else None
+
         compare_runs_insert(
             conn,
             {
@@ -471,6 +478,7 @@ def compare_versions(
                 "summary_path": summary_path.as_posix(),
                 "text_diff_status": status.value,
                 "exported_flag": 0,
+                "tags_mentioned": tags_str,
                 "created_at": now_iso,
             },
         )

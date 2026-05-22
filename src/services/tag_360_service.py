@@ -110,10 +110,18 @@ def _cached_assemble(project_id: str, tag: str, _bust: str) -> dict[str, Any]:
         ).mappings().fetchall()
         action_list = [dict(r) for r in action_rows]
 
-        # 7. Get recent compare runs for the project (last 5)
+        # 7. Get recent compare runs mentioning this tag (last 5).
+        # tags_mentioned is a comma-separated list populated at compare time;
+        # LIKE filter avoids reading summary JSON files for every run.
         compare_rows = conn.execute(
             sa.select(compare_runs)
-            .where(compare_runs.c.project_id == project_id)
+            .where(
+                compare_runs.c.project_id == project_id,
+                sa.or_(
+                    compare_runs.c.tags_mentioned.like(f"%{tag}%"),
+                    compare_runs.c.tags_mentioned.is_(None),
+                ),
+            )
             .order_by(compare_runs.c.created_at.desc())
             .limit(5)
         ).mappings().fetchall()

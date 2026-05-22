@@ -26,6 +26,7 @@ def apply_migrations(engine: Engine | None = None) -> None:
     _ensure_timeline_tasks_source_action_id(engine)
     _ensure_review_queue_dismissals(engine)
     _ensure_performance_indexes(engine)
+    _ensure_compare_runs_tags_mentioned(engine)
 
 
 def _ensure_document_ai_priority(engine: Engine) -> None:
@@ -336,3 +337,14 @@ def _ensure_performance_indexes(engine: Engine) -> None:
     with engine.begin() as conn:
         for stmt in indexes:
             conn.execute(text(stmt))
+
+
+def _ensure_compare_runs_tags_mentioned(engine: Engine) -> None:
+    """Add tags_mentioned column to compare_runs if missing."""
+    if engine.dialect.name != "sqlite":
+        return
+    columns = {col["name"] for col in inspect(engine).get_columns("compare_runs")}
+    if "tags_mentioned" in columns:
+        return
+    with engine.begin() as conn:
+        conn.execute(text("ALTER TABLE compare_runs ADD COLUMN tags_mentioned TEXT"))

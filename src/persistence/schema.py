@@ -204,6 +204,7 @@ compare_runs = Table(
     Column("summary_path", Text),
     Column("text_diff_status", Text, nullable=False),
     Column("exported_flag", Integer, nullable=False, server_default="0"),
+    Column("tags_mentioned", Text),
     Column("created_at", Text, nullable=False),
     CheckConstraint(
         "text_diff_status IN ('completed','skipped','failed')",
