@@ -1618,9 +1618,17 @@ def search_equipment_documents(
     project_id: str,
     *,
     equipment_tag: str | None = None,
+    equipment_tags: list[str] | None = None,
     equipment_type: str | None = None,
 ) -> list[EquipmentDocumentFactRead]:
+    """Search equipment document facts.
+
+    ``equipment_tag`` applies a LIKE prefix filter (for user-facing search).
+    ``equipment_tags`` applies an exact IN-list filter (for programmatic scoping,
+    e.g. conflict scan limited to tags that just changed).
+    """
     tag = equipment_tag.strip().upper() if equipment_tag else None
+    tags_in = [t.strip().upper() for t in equipment_tags] if equipment_tags else None
     eq_type = equipment_type.strip() if equipment_type else None
     with get_conn() as conn:
         _require_project(conn, project_id)
@@ -1628,6 +1636,7 @@ def search_equipment_documents(
             conn,
             project_id,
             equipment_tag=tag or None,
+            equipment_tags_in=tags_in or None,
             equipment_type=eq_type or None,
         )
     return [_to_fact(row) for row in rows]

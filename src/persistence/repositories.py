@@ -66,11 +66,23 @@ def projects_get_dashboard_summary(
         SELECT 'documents'       AS kind, COUNT(*) AS n
           FROM documents         WHERE project_id = :pid
         UNION ALL
+        SELECT 'rfis',           COUNT(*) FROM rfis
+          WHERE project_id = :pid
+        UNION ALL
+        SELECT 'defects',        COUNT(*) FROM defects
+          WHERE project_id = :pid
+        UNION ALL
+        SELECT 'actions',        COUNT(*) FROM action_items
+          WHERE project_id = :pid
+        UNION ALL
+        SELECT 'open_conflicts', COUNT(*) FROM equipment_conflict_records
+          WHERE project_id = :pid AND status = 'open'
+        UNION ALL
         SELECT 'open_rfis',      COUNT(*) FROM rfis
-          WHERE project_id = :pid AND status != 'Closed'
+          WHERE project_id = :pid AND status NOT IN ('Closed', 'Answered')
         UNION ALL
         SELECT 'open_defects',   COUNT(*) FROM defects
-          WHERE project_id = :pid AND status != 'Closed'
+          WHERE project_id = :pid AND status NOT IN ('Closed')
         UNION ALL
         SELECT 'open_actions',   COUNT(*) FROM action_items
           WHERE project_id = :pid AND status NOT IN ('Done', 'Cancelled')
@@ -97,6 +109,10 @@ def projects_get_dashboard_summary(
 
     return {
         "documents": counts.get("documents", 0),
+        "rfis": counts.get("rfis", 0),
+        "defects": counts.get("defects", 0),
+        "actions": counts.get("actions", 0),
+        "open_conflicts": counts.get("open_conflicts", 0),
         "open_rfis": counts.get("open_rfis", 0),
         "open_defects": counts.get("open_defects", 0),
         "open_actions": counts.get("open_actions", 0),
@@ -440,6 +456,7 @@ def equipment_document_facts_search(
     project_id: str,
     *,
     equipment_tag: str | None = None,
+    equipment_tags_in: list[str] | None = None,
     equipment_type: str | None = None,
 ) -> list[dict[str, Any]]:
     stmt = (
@@ -478,6 +495,11 @@ def equipment_document_facts_search(
     if equipment_tag:
         stmt = stmt.where(
             equipment_document_facts.c.equipment_tag.like(f"%{equipment_tag}%")
+        )
+    if equipment_tags_in:
+        # Exact IN-list filter — used by conflict scan to scope to specific tags (P3-B)
+        stmt = stmt.where(
+            equipment_document_facts.c.equipment_tag.in_(equipment_tags_in)
         )
     if equipment_type:
         stmt = stmt.where(equipment_document_facts.c.equipment_type == equipment_type)

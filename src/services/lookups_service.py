@@ -27,6 +27,7 @@ from src.persistence.schema import (
     audit_events,
     documents,
     equipment_document_facts,
+    equipment_schedule,
 )
 
 
@@ -43,15 +44,24 @@ def _last_audit_id(project_id: str) -> str:
 
 @functools.lru_cache(maxsize=256)
 def _cached_equipment_tags(project_id: str, _bust: str) -> list[str]:
-    """Internal cached implementation. Caller passes a bust key."""
+    """Internal cached implementation. Combines equipment_schedule + equipment_document_facts
+    in one UNION ALL round-trip so picker shows both registered and document-indexed tags.
+    """
     with get_conn() as conn:
         rows = conn.execute(
-            sa.select(equipment_document_facts.c.equipment_tag)
-            .where(equipment_document_facts.c.project_id == project_id)
-            .distinct()
-            .order_by(equipment_document_facts.c.equipment_tag)
+            sa.text("""
+                SELECT DISTINCT tag AS equipment_tag
+                  FROM equipment_schedule
+                  WHERE project_id = :pid AND tag IS NOT NULL
+                UNION
+                SELECT DISTINCT equipment_tag
+                  FROM equipment_document_facts
+                  WHERE project_id = :pid AND equipment_tag IS NOT NULL
+                ORDER BY equipment_tag
+            """),
+            {"pid": project_id},
         ).fetchall()
-    return [row[0] for row in rows]
+    return [row[0] for row in rows if row[0]]
 
 
 def equipment_tags(project_id: str) -> list[str]:

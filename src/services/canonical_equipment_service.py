@@ -134,10 +134,12 @@ def scan_conflicts(
     from src.services import register_service  # local import to break circular
 
     correlation_id = new_correlation_id()
-    all_facts = register_service.search_equipment_documents(project_id)
-    if equipment_tags is not None:
-        tag_set = set(equipment_tags)
-        all_facts = [f for f in all_facts if f.equipment_tag in tag_set]
+    # Pass equipment_tags directly to search so the IN-list filter runs in SQL,
+    # not in Python — avoids loading all project facts when only a few tags changed.
+    all_facts = register_service.search_equipment_documents(
+        project_id,
+        equipment_tags=equipment_tags,  # None = no filter = all tags
+    )
     detected = register_service.equipment_document_conflicts(all_facts)
 
     now = _now_iso_utc()
