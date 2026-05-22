@@ -206,6 +206,19 @@ def render() -> None:
                 "AI project health",
                 "A structured draft for stand-up notes and weekly status checks.",
             )
+            with st.expander("🔍 What I'll send to the AI", expanded=False):
+                st.json({
+                    "open_rfis": snapshot["rfis"].get("open_count", "?"),
+                    "overdue_rfis": snapshot["rfis"].get("overdue_count", "?"),
+                    "open_defects": snapshot["defects"].get("open_count", "?"),
+                    "high_critical_defects": snapshot["defects"].get("high_or_critical_open_count", "?"),
+                    "register_docs": snapshot["register"].get("count", "?"),
+                    "recent_audit_events": snapshot["audit"].get("recent_event_count", "?"),
+                    "ai_note": "Context is summarised before sending — raw file contents are not transmitted.",
+                })
+                st.caption(
+                    "This compact summary (not raw file contents) is sent to the AI model."
+                )
             _ai.render_ai_draft(
                 project_id=project_id,
                 task=ai_workflow_service.AiWorkflowTask.PROJECT_HEALTH_SUMMARY,

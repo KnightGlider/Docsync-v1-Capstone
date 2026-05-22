@@ -16,9 +16,11 @@ from __future__ import annotations
 import csv
 import io
 from collections import defaultdict
+from datetime import date as _date
 from html import escape
 from pathlib import Path
 
+import pandas as _pd
 import streamlit as st
 
 from src import config
@@ -939,6 +941,31 @@ def _step_three_approve(project_id: str) -> None:
             "**Equipment Document Search → Canonical Values** for each equipment tag."
         )
         _offer_downloads(res.outputs["reconciled_csv"], res.outputs["report"])
+
+        # Export approved tag map as CSV
+        suggestions = raw.get("suggestions", [])
+        approved_set = set(approved_ids)
+        rows_data = [
+            {
+                "from_tag": s.get("from", s.get("from_tag", "")),
+                "to_tag": s.get("to", s.get("to_tag", "")),
+                "rule": s.get("rule_applied", ""),
+                "confidence": s.get("confidence", ""),
+            }
+            for s in suggestions
+            if s.get("mapping_id") in approved_set
+        ]
+        if rows_data:
+            df_export = _pd.DataFrame(rows_data)
+            buf = io.BytesIO()
+            df_export.to_csv(buf, index=False)
+            st.download_button(
+                "📥 Download approved tag map CSV",
+                data=buf.getvalue(),
+                file_name=f"tag_map_{_date.today().isoformat()}.csv",
+                mime="text/csv",
+                key="tag_csv_dl",
+            )
 
 
 def _offer_downloads(csv_path: str, report_path: str) -> None:

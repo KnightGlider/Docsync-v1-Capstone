@@ -242,6 +242,7 @@ def _build_gantt_figure(
     tasks_json: str,
     timelines_json: str,
     today_iso: str,
+    color_by: str = "Status",
 ) -> tuple[go.Figure, list[dict], int] | None:
     """Build the Plotly Gantt figure from serialized task + timeline data.
 
@@ -260,6 +261,11 @@ def _build_gantt_figure(
         return None
 
     tl_name_map: dict[str, str] = {t["timeline_id"]: t["name"] for t in all_timelines}
+    team_colors = [
+        "#4E79A7", "#F28E2B", "#E15759", "#76B7B2",
+        "#59A14F", "#EDC948", "#B07AA1", "#FF9DA7",
+    ]
+    team_color_map: dict[str, str] = {}
 
     groups: dict[str, list[dict]] = defaultdict(list)
     for t in tasks:
@@ -283,6 +289,15 @@ def _build_gantt_figure(
             if e <= s:
                 e = s + timedelta(days=1)
             status = t["status"]
+            team_key = (
+                t.get("location")
+                or t.get("trade")
+                or tl_name_map.get(t["timeline_id"], "Unassigned")
+            )
+            if team_key not in team_color_map:
+                team_color_map[team_key] = team_colors[
+                    len(team_color_map) % len(team_colors)
+                ]
             # Use shared overdue predicate (src.infrastructure.fmt.is_overdue)
             # so Action Register and Timeline agree on what "overdue" means.
             overdue = is_overdue(
@@ -298,6 +313,7 @@ def _build_gantt_figure(
                 "trade": t.get("trade") or "—",
                 "type": t["task_type"],
                 "timeline": tl_name,
+                "team": team_key,
                 "overdue": overdue,
                 "task_id": t["task_id"],
             })
@@ -340,7 +356,11 @@ def _build_gantt_figure(
     ))
 
     for i, row in enumerate(ordered):
-        color = _STATUS_COLOUR[row["status"]]
+        color = (
+            team_color_map[row["team"]]
+            if color_by == "Team / Area"
+            else _STATUS_COLOUR[row["status"]]
+        )
         border_color = "#DC2626" if row["overdue"] else "rgba(255,255,255,0.4)"
         border_w = 2 if row["overdue"] else 1
         if row["type"] == "milestone":
@@ -494,6 +514,14 @@ def _render_gantt_tab(
         st.info("No tasks in this view. Add tasks in the Tasks tab.", icon="📋")
         return
 
+    # Colour-by toggle
+    color_by = st.radio(
+        "Colour by",
+        ["Status", "Team / Area"],
+        horizontal=True,
+        key="tl_color_by",
+    )
+
     # Gantt-level filter controls
     filt_col1, filt_col2, today_col = st.columns([2, 2, 1])
     all_trades_in_view = sorted({t.get("trade") or "—" for t in all_tasks})
@@ -522,6 +550,7 @@ def _render_gantt_tab(
         json.dumps(tasks, default=str),
         json.dumps(all_timelines, default=str),
         today_str,
+        color_by,
     )
     if result is None:
         st.info("No tasks to display.", icon="📅")
@@ -537,12 +566,43 @@ def _render_gantt_tab(
             ]
         )
 
-    legend_html = " &nbsp;".join(
-        f'<span style="background:{c};color:white;padding:3px 10px;border-radius:12px;font-size:12px">'
-        f'{s}</span>'
-        for s, c in _STATUS_COLOUR.items()
-    )
-    st.markdown(legend_html, unsafe_allow_html=True)
+    if color_by == "Team / Area":
+        # Build team-colour map and show a team legend
+        _TEAM_COLORS = [
+            "#4E79A7", "#F28E2B", "#E15759", "#76B7B2",
+            "#59A14F", "#EDC948", "#B07AA1", "#FF9DA7",
+        ]
+        tl_name_map_for_legend = {t["timeline_id"]: t["name"] for t in all_timelines}
+        unique_teams: list[str] = []
+        for t in tasks:
+            team = (
+                t.get("location")
+                or t.get("trade")
+                or tl_name_map_for_legend.get(t.get("timeline_id", ""), "Unknown")
+            )
+            if team not in unique_teams:
+                unique_teams.append(team)
+        team_colour_map = {
+            team: _TEAM_COLORS[i % len(_TEAM_COLORS)]
+            for i, team in enumerate(unique_teams)
+        }
+        legend_html = " &nbsp;".join(
+            f'<span style="background:{c};color:white;padding:3px 10px;border-radius:12px;font-size:12px">'
+            f'{escape(s)}</span>'
+            for s, c in team_colour_map.items()
+        )
+        st.markdown(
+            "<small>Team / Area colours:</small><br/>"
+            + legend_html,
+            unsafe_allow_html=True,
+        )
+    else:
+        legend_html = " &nbsp;".join(
+            f'<span style="background:{c};color:white;padding:3px 10px;border-radius:12px;font-size:12px">'
+            f'{s}</span>'
+            for s, c in _STATUS_COLOUR.items()
+        )
+        st.markdown(legend_html, unsafe_allow_html=True)
 
     st.plotly_chart(fig, use_container_width=True, config={
         "displayModeBar": True,

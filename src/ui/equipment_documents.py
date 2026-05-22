@@ -217,6 +217,51 @@ def _render_open_conflicts_panel(
                     (val_str, doc_label, f.fact_id)
                 )
 
+        # Batch form: show once per tag that has 2+ conflicts
+        seen_batch_tags: set[str] = set()
+        for conflict in open_conflicts:
+            _btag = conflict.equipment_tag
+            if _btag in seen_batch_tags:
+                continue
+            tag_conflicts_list = [c for c in open_conflicts if c.equipment_tag == _btag]
+            seen_batch_tags.add(_btag)
+            if len(tag_conflicts_list) >= 2:
+                with st.expander(
+                    f"Set canonical values for ALL {_btag} conflicts at once",
+                    expanded=False,
+                ):
+                    st.caption("Enter values for all conflicting attributes, then click 'Set all'.")
+                    batch_values: dict[str, str] = {}
+                    for _c in tag_conflicts_list:
+                        _attr = _c.attribute
+                        batch_values[_attr] = st.text_input(
+                            f"Canonical value for {_attr}",
+                            key=f"batch_canon_{_btag}_{_attr}",
+                            placeholder="e.g. 2700 L/s",
+                        )
+                    if st.button(
+                        "Set all canonical values",
+                        key=f"batch_resolve_{_btag}",
+                        type="primary",
+                    ):
+                        _count = 0
+                        for _attr, _val in batch_values.items():
+                            if _val.strip():
+                                canonical_equipment_service.set_canonical_value(
+                                    project_id,
+                                    equipment_tag=_btag,
+                                    attribute=_attr,
+                                    value=_val.strip(),
+                                    unit=None,
+                                    actor=st.session_state.get("actor", "local_user"),
+                                )
+                                _count += 1
+                        if _count:
+                            st.success(f"Set {_count} canonical value(s) for {_btag}.")
+                            st.rerun()
+                        else:
+                            st.warning("Enter at least one value above.")
+
         for conflict in open_conflicts:
             tag = conflict.equipment_tag
             attr = conflict.attribute

@@ -108,19 +108,19 @@ def render() -> None:
     )
 
     # Hydrate dismissed/snoozed state from the DB so it survives page refresh.
+    # DB is the source of truth; session state adds items dismissed in this session.
     hidden = review_queue_service.get_hidden_entity_ids(project_id)
-    if hidden:
-        dk = _dismissed_key(project_id)
-        sk = _snoozed_key(project_id)
-        dismissed = set(st.session_state.get(dk, set()))
-        snoozed = dict(st.session_state.get(sk, {}))
-        for entity_id, row in hidden.items():
-            if row["action"] == "dismiss":
-                dismissed.add(entity_id)
-            elif row["action"] == "snooze" and row.get("snooze_until"):
-                snoozed[entity_id] = row["snooze_until"]
-        st.session_state[dk] = dismissed
-        st.session_state[sk] = snoozed
+    dk = _dismissed_key(project_id)
+    sk = _snoozed_key(project_id)
+    dismissed = set(st.session_state.get(dk, set()))
+    snoozed = dict(st.session_state.get(sk, {}))
+    for entity_id, row in hidden.items():
+        if row["action"] == "dismiss":
+            dismissed.add(entity_id)
+        elif row["action"] == "snooze" and row.get("snooze_until"):
+            snoozed[entity_id] = row["snooze_until"]
+    st.session_state[dk] = dismissed
+    st.session_state[sk] = snoozed
 
     items = review_queue_service.get_attention_items(project_id)
     items = _filter_hidden_items(items, project_id)
@@ -233,6 +233,12 @@ def _render_group(
                             type="primary",
                             use_container_width=True,
                         ):
+                            # Persist to DB so dismiss survives browser refresh
+                            review_queue_service.dismiss_item(
+                                project_id, item_id, reason=reason.strip() or None
+                            )
+                            # Update session state immediately so the item disappears
+                            # on the very next render without waiting for DB hydration.
                             dk = _dismissed_key(project_id)
                             dismissed = set(st.session_state.get(dk, set()))
                             dismissed.add(item_id)
@@ -241,10 +247,6 @@ def _render_group(
                             reasons = dict(st.session_state.get(rk, {}))
                             reasons[item_id] = reason.strip()
                             st.session_state[rk] = reasons
-                            # Persist to DB so dismiss survives browser refresh
-                            review_queue_service.dismiss_item(
-                                project_id, item_id, reason=reason.strip() or None
-                            )
                             st.rerun()
                 with action_cols[2]:
                     with st.popover("Snooze"):

@@ -8,9 +8,11 @@ sets manual_override=True. Supersede: two-step confirm dialog.
 from __future__ import annotations
 
 import base64
+import hashlib
 import re
 from collections import Counter
 from collections.abc import Callable, Mapping
+from datetime import datetime, timezone
 from html import escape
 from pathlib import Path
 from typing import Any
@@ -65,6 +67,68 @@ def _load_library(project_id: str) -> tuple[list[DocumentSeriesRead], list[Docum
         register_service.list_series(project_id),
         register_service.list_placeholders(project_id),
     )
+
+
+def _age_label(uploaded_at: str | None) -> str:
+    if not uploaded_at:
+        return ""
+    try:
+        s = uploaded_at.replace("Z", "+00:00")
+        dt = datetime.fromisoformat(s)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        days = (datetime.now(timezone.utc) - dt).days
+        if days == 0:
+            return "Today"
+        elif days == 1:
+            return "Yesterday"
+        elif days < 7:
+            return f"{days}d ago"
+        elif days < 30:
+            return f"{days // 7}w ago"
+        else:
+            return f"{days // 30}mo ago"
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def _get_library_cached(
+    project_id: str,
+) -> tuple[list[DocumentSeriesRead], list[DocumentPlaceholderRead]]:
+    """Return library tree, rebuilding only when _lib_dirty_{project_id} is flagged."""
+    cache_key = f"_lib_cache_{project_id}"
+    dirty_key = f"_lib_dirty_{project_id}"
+    if cache_key not in st.session_state or st.session_state.get(dirty_key):
+        st.session_state[cache_key] = _load_library(project_id)
+        st.session_state.pop(dirty_key, None)
+    return st.session_state[cache_key]
+
+
+def _get_docs_cached(project_id: str, filters: "DocumentFilters") -> list:
+    """Return document list, re-querying only when filters change or dirty flag is set."""
+    filter_hash = hashlib.md5(
+        str(sorted(filters.model_dump().items())).encode()
+    ).hexdigest()[:8]
+    cache_key = f"_docs_cache_{project_id}_{filter_hash}"
+    dirty_key = f"_docs_dirty_{project_id}"
+    if cache_key not in st.session_state or st.session_state.get(dirty_key):
+        st.session_state[cache_key] = register_service.list_documents(project_id, filters)
+        st.session_state.pop(dirty_key, None)
+    return st.session_state[cache_key]
+
+
+def _mark_register_dirty(
+    project_id: str, *, library: bool = False, documents: bool = True
+) -> None:
+    """Invalidate Register session caches after a write."""
+    if library:
+        st.session_state[f"_lib_dirty_{project_id}"] = True
+        st.session_state.pop(f"_lib_cache_{project_id}", None)
+    if documents:
+        st.session_state[f"_docs_dirty_{project_id}"] = True
+        prefix = f"_docs_cache_{project_id}_"
+        for key in [k for k in st.session_state if str(k).startswith(prefix)]:
+            st.session_state.pop(key, None)
 
 
 def _series_label(
@@ -343,6 +407,7 @@ def _render_upload(
                 st.error(f"Unexpected error: {exc}")
                 return
             st.session_state.pop(staged_key, None)
+            _mark_register_dirty(project_id, library=True)
             st.success(
                 f"Registered {len(document_ids)} document(s): "
                 + ", ".join(f"`{doc_id}`" for doc_id in document_ids)
@@ -416,6 +481,7 @@ def _render_library_manager(
                     st.error(exc.message)
                 else:
                     st.success("Series created.")
+                    _mark_register_dirty(project_id, library=True, documents=False)
                     st.rerun()
 
             target_series = st.selectbox(
@@ -449,6 +515,7 @@ def _render_library_manager(
                     st.error(exc.message)
                 else:
                     st.success("Placeholder created.")
+                    _mark_register_dirty(project_id, library=True, documents=False)
                     st.rerun()
 
         with st.expander("Trash series", expanded=False):
@@ -483,6 +550,7 @@ def _render_library_manager(
                         else:
                             st.success("Series moved out of the live library.")
                             st.session_state[intent_key] = False
+                            _mark_register_dirty(project_id, library=True)
                             st.rerun()
                 elif st.button("Trash selected series", key="reg_trash_series_btn"):
                     st.session_state[intent_key] = True
@@ -522,6 +590,7 @@ def _render_library_manager(
                         else:
                             st.success("Placeholder moved out of the live library.")
                             st.session_state[ph_intent_key] = False
+                            _mark_register_dirty(project_id, library=True)
                             st.rerun()
                 elif st.button("Trash selected placeholder", key="reg_trash_ph_btn"):
                     st.session_state[ph_intent_key] = True
@@ -531,7 +600,7 @@ def _render_library_manager(
 def _build_filters(
     series: list[DocumentSeriesRead],
     placeholders: list[DocumentPlaceholderRead],
-) -> DocumentFilters:
+) -> tuple[DocumentFilters, str]:
     st.markdown(
         """
         <div class="ds-register-title-row">
@@ -551,6 +620,7 @@ def _build_filters(
         "reg_series_filter": saved.get("series_id", "(any)"),
         "reg_search_box": saved.get("search", ""),
         "reg_f_placeholder": saved.get("placeholder_id", "(any)"),
+        "reg_eq_tag_filter": saved.get("eq_tag", ""),
     }
     for key, value in defaults.items():
         if key not in st.session_state:
@@ -575,11 +645,17 @@ def _build_filters(
     search = col_search.text_input(
         "Search title / filename", key="reg_search_box"
     )
-    placeholder_pick = st.selectbox(
+    col_placeholder, col_eq_tag = st.columns([2, 1])
+    placeholder_pick = col_placeholder.selectbox(
         "Placeholder",
         ["(any)"] + [p.placeholder_id for p in placeholders],
         format_func=lambda k: "(any)" if k == "(any)" else _placeholder_label(k, placeholder_map),
         key="reg_f_placeholder",
+    )
+    eq_tag_filter = col_eq_tag.text_input(
+        "Filter by equipment tag",
+        placeholder="e.g. AHU-L03",
+        key="reg_eq_tag_filter",
     )
     ai_priority = None
     if priority_pick == "Unranked":
@@ -595,9 +671,10 @@ def _build_filters(
             "series_id": series_pick,
             "placeholder_id": placeholder_pick,
             "search": search,
+            "eq_tag": eq_tag_filter,
         },
     )
-    return DocumentFilters(
+    doc_filters = DocumentFilters(
         status=DocStatus(status_pick) if status_pick != "(any)" else None,
         discipline=discipline or None,
         series_id=None if series_pick == "(any)" else series_pick,
@@ -606,6 +683,7 @@ def _build_filters(
         ai_priority=ai_priority,
         limit=200,
     )
+    return doc_filters, eq_tag_filter
 
 
 def _render_grouped_register(
@@ -661,6 +739,7 @@ def _render_grouped_register(
         priority = doc.ai_priority or ""
         dot_color = _PRIORITY_DOT.get(priority, "#4b5563")
         eq_count = (eq_count_map or {}).get(doc.document_id, 0)
+        age = escape(_age_label(getattr(doc, "uploaded_at", None)))
 
         tags_html = ""
         if disc:
@@ -669,6 +748,8 @@ def _render_grouped_register(
             tags_html += f'<span class="ds-reg-tag">{lvl}</span>'
         if eq_count:
             tags_html += f'<span class="ds-reg-tag">{eq_count} equip.</span>'
+        if age:
+            tags_html += f'<span class="ds-reg-tag ds-reg-tag--age">{age}</span>'
         if tags_html:
             tags_html = f'<div class="ds-reg-slot-tags">{tags_html}</div>'
 
@@ -748,9 +829,10 @@ def _render_register_table(
     filters: DocumentFilters,
     series: list[DocumentSeriesRead],
     placeholders: list[DocumentPlaceholderRead],
+    eq_tag_filter: str = "",
 ) -> None:
     try:
-        docs = register_service.list_documents(project_id, filters)
+        docs = _get_docs_cached(project_id, filters)
     except AppError as exc:
         st.error(exc.message)
         return
@@ -762,6 +844,15 @@ def _render_register_table(
     except AppError:
         equipment_facts = []
     eq_count_map = Counter(f.document_id for f in equipment_facts)
+
+    if eq_tag_filter.strip():
+        tag_prefix = eq_tag_filter.strip().upper()
+        matching_doc_ids = {
+            f.document_id
+            for f in equipment_facts
+            if str(getattr(f, "equipment_tag", "") or "").upper().startswith(tag_prefix)
+        }
+        docs = [d for d in docs if d.document_id in matching_doc_ids]
     docs_by_placeholder: dict[str, list] = {}
     for doc in docs:
         if doc.placeholder_id:
@@ -993,6 +1084,7 @@ def _render_detail_panel(
                     actor=config.settings.default_actor,
                 )
                 st.success("Saved.")
+                _mark_register_dirty(project_id, library=True)
                 st.rerun()
             except AppError as exc:
                 st.error(exc.message)
@@ -1034,6 +1126,7 @@ def _render_detail_panel(
                         )
                         st.success("Marked superseded.")
                         st.session_state[intent_key] = False
+                        _mark_register_dirty(project_id, library=True)
                         st.rerun()
                     except AppError as exc:
                         st.error(exc.message)
@@ -1068,6 +1161,7 @@ def _render_detail_panel(
                 else:
                     st.success("Document marked Void.")
                     st.session_state[intent_key] = False
+                    _mark_register_dirty(project_id, library=True)
                     st.rerun()
         elif st.button("Trash this document", key=f"{detail_key}_trash_btn"):
             st.session_state[intent_key] = True
@@ -1238,6 +1332,7 @@ def _render_equipment_in_file(project_id: str, doc) -> None:
                 st.error(exc.message)
             else:
                 st.success("Equipment facts refreshed.")
+                _mark_register_dirty(project_id, library=False)
                 st.rerun()
         return
     editor_rows = _equipment_editor_rows(doc, facts)
@@ -1286,6 +1381,7 @@ def _render_equipment_in_file(project_id: str, doc) -> None:
             st.error(exc.message)
         else:
             st.success("Equipment facts refreshed from the file.")
+            _mark_register_dirty(project_id, library=False)
             st.rerun()
     if save_col.button(
         "Save reviewed equipment facts",
@@ -1324,6 +1420,7 @@ def _render_equipment_in_file(project_id: str, doc) -> None:
             st.error(exc.message)
         else:
             st.success("Reviewed equipment facts saved.")
+            _mark_register_dirty(project_id, library=False)
             first_saved_tag = next(
                 (r["equipment_tag"] for r in payload if r.get("equipment_tag")), None
             )
@@ -1545,6 +1642,7 @@ def _render_priority_panel(
             st.error(exc.message)
             return
         st.success("Document priority updated.")
+        _mark_register_dirty(project_id, library=False)
         st.rerun()
     st.json(parsed, expanded=False)
 
@@ -1699,12 +1797,12 @@ def render() -> None:
     if prefill.get("document_id"):
         st.session_state["reg_selected_doc"] = prefill["document_id"]
     try:
-        series, placeholders = _load_library(project_id)
+        series, placeholders = _get_library_cached(project_id)
     except AppError as exc:
         st.error(exc.message)
         return
     _render_library_manager(project_id, series, placeholders)
     with st.container(border=True):
         _render_upload(project_id, series, placeholders)
-        filters = _build_filters(series, placeholders)
-    _render_register_table(project_id, filters, series, placeholders)
+        filters, eq_tag_filter = _build_filters(series, placeholders)
+    _render_register_table(project_id, filters, series, placeholders, eq_tag_filter)

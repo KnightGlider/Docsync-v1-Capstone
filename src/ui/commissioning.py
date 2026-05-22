@@ -107,6 +107,20 @@ def _render_overview_tab(project_id: str) -> None:
                 st.caption(f"Template: {s.get('template_name', '—')}  ·  {f}/{t} filled")
             with col_badge:
                 status_badge(badge, kind)
+                if st.button(
+                    "📋 Duplicate",
+                    key=f"dup_sess_{s.get('session_id', '')}",
+                    use_container_width=True,
+                    help="Copy this session for similar equipment",
+                ):
+                    new_name = f"{s.get('area_or_system', 'Session')} (copy)"
+                    comm_session_service.create_session(
+                        project_id=project_id,
+                        template_id=s.get("template_id", ""),
+                        area_or_system=new_name,
+                    )
+                    st.success(f"Created duplicate session: {new_name}")
+                    st.rerun()
 
 
 def _require_project() -> str | None:
@@ -604,6 +618,26 @@ def _render_fill_tab(project_id: str) -> None:
     st.session_state["comm_active_session"] = sel_sid
 
     if sel_sid:
+        active_session = next((s for s in sessions if s["session_id"] == sel_sid), None)
+        if active_session and st.button(
+            "Duplicate selected session",
+            key=f"dup_fill_sess_{sel_sid}",
+            help="Creates a new draft session from the same template for similar equipment.",
+        ):
+            try:
+                new_sid = comm_session_service.create_session(
+                    project_id=project_id,
+                    template_id=active_session["template_id"],
+                    area_or_system=f"{active_session['area_or_system']} (copy)",
+                    technician=active_session.get("technician") or "",
+                    actor=config.settings.default_actor,
+                )
+            except AppError as e:
+                st.error(e.message)
+            else:
+                st.session_state["comm_active_session"] = new_sid
+                st.success(f"Duplicate session created (`{new_sid}`).")
+                st.rerun()
         _render_fill_session(sel_sid)
 
 
@@ -619,6 +653,14 @@ def _render_fill_session(session_id: str) -> None:
     fail_c = sum(1 for i in items if i.get("result_type") == "Fail")
     na_c   = sum(1 for i in items if i.get("result_type") == "N/A")
     pend_c = sum(1 for i in items if not i.get("result_type"))
+    total_items = len(items)
+    answered_items = total_items - pend_c
+    if total_items > 0:
+        pct = answered_items / total_items
+        st.progress(
+            min(pct, 1.0),
+            text=f"{answered_items}/{total_items} checkpoints completed ({int(pct * 100)}%)",
+        )
 
     # Stats banner
     st.markdown(

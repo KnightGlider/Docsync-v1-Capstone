@@ -575,3 +575,26 @@ def render() -> None:
             else:
                 st.success("AI mitigation is not needed while the plan has no negative cash window.")
     st.caption(f"Plan id: `{result.plan_id}`")
+
+    with st.expander("📋 Copy plan as formatted text"):
+        from datetime import date as _d
+        lines = [f"## Procurement Plan — {_d.today().strftime('%d/%m/%Y')}"]
+        for item in result.items:
+            order_by = fmt_date_au(item.order_by_date) if item.order_by_date else "?"
+            deposit_amt = item.deposit_outflow.get("amount", 0) if isinstance(item.deposit_outflow, dict) else 0
+            delivery_amt = item.delivery_outflow.get("amount", 0) if isinstance(item.delivery_outflow, dict) else 0
+            total = deposit_amt + delivery_amt
+            risk = " [AT RISK]" if item.risk_flag else ""
+            lines.append(
+                f"• {item.item_name}: order by {order_by}, "
+                f"deposit ${deposit_amt:,.0f}, delivery ${delivery_amt:,.0f}, "
+                f"total ${total:,.0f}{risk}"
+            )
+        plan_text = "\n".join(lines)
+        st.text_area(
+            "Plan text (select all → copy)",
+            value=plan_text,
+            height=250,
+            key="proc_copy_ta",
+        )
+        st.caption("Select all text above and copy (Ctrl+A, Ctrl+C)")

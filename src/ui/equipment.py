@@ -476,6 +476,15 @@ def _grid_editor(project_id: str, current: list[EquipmentItem]) -> None:
         st.rerun()
     note_col.caption("Save writes reviewed grid rows only; AI output is advisory.")
 
+    if current:
+        st.download_button(
+            "Export schedule as CSV",
+            data=_csv_export_bytes(current),
+            file_name=f"equipment_schedule_{date.today().isoformat()}.csv",
+            mime="text/csv",
+            key="eq_export_csv",
+        )
+
 
 def _linked_records_panel(
     project_id: str,
@@ -621,6 +630,15 @@ def render() -> None:
         _import_csv_panel(project_id)
 
     _render_summary(current)
+
+    if current:
+        conflict_count = len([item for item in current if item.tag in conflict_tags])
+        st.markdown(
+            f"**{len(current)}** equipment items · "
+            f"{'🔴 ' if conflict_count else ''}"
+            f"**{conflict_count}** with open conflicts",
+            help="Open conflicts = equipment with disagreeing values across documents",
+        )
 
     grid_col, ai_col = st.columns([1.55, 1])
     with grid_col:

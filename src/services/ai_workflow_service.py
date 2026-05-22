@@ -7,6 +7,7 @@ is draft-only and emits a lightweight ``ai_assist`` audit event.
 
 from __future__ import annotations
 
+import copy as _copy
 import json
 import re
 from collections.abc import Mapping, Sequence
@@ -35,6 +36,26 @@ log = get_logger(__name__)
 _ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _ISO_DATETIME_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}")
 _MAX_USER_INSTRUCTION = 500
+
+
+def _truncate_context(ctx: dict, max_chars: int = 40_000) -> dict:
+    """Trim long list fields so total JSON stays under max_chars."""
+    ctx = _copy.deepcopy(ctx)
+    if isinstance(ctx.get("documents"), list) and len(ctx["documents"]) > 20:
+        ctx["documents"] = ctx["documents"][:20]
+        ctx["documents_truncated"] = True
+    if isinstance(ctx.get("equipment"), list) and len(ctx["equipment"]) > 30:
+        ctx["equipment"] = ctx["equipment"][:30]
+        ctx["equipment_truncated"] = True
+    if isinstance(ctx.get("audit_events"), list) and len(ctx["audit_events"]) > 50:
+        ctx["audit_events"] = ctx["audit_events"][:50]
+    serialised = json.dumps(ctx)
+    if len(serialised) > max_chars:
+        for key in ("context_text", "description", "raw_text", "content"):
+            if key in ctx and isinstance(ctx[key], str) and len(ctx[key]) > 1000:
+                ctx[key] = ctx[key][:1000] + "...(truncated)"
+                break
+    return ctx
 
 
 class AiWorkflowTask(StrEnum):
@@ -1919,22 +1940,24 @@ def parse_itp_draft(content: str) -> dict[str, Any]:
             # AI sometimes invents strings like "Trap Verification".
             _cktype_raw = _clean_text(raw.get("checkpoint_type"), limit=80).lower()
             _VALID_CKTYPE = {"pass_fail", "measure", "comment_only"}
-            _cktype = _cktype_raw if _cktype_raw in _VALID_CKTYPE else "pass_fail"
-            custom_items.append(
-                {
-                    "equipment_tag": _clean_text(
-                        raw.get("equipment_tag"), limit=120
-                    ).upper(),
-                    "label": label,
-                    "category": category,
-                    "checkpoint_type": _cktype,
-                    "recommended_hold_point": _normalise_hold_point(
-                        raw.get("recommended_hold_point")
-                    ),
-                    "source": source,
-                    "notes": _clean_text(raw.get("notes"), limit=300),
-                }
-            )
+            _type_corrected = _cktype_raw not in _VALID_CKTYPE
+            _cktype = _cktype_raw if not _type_corrected else "comment_only"
+            item_dict: dict[str, Any] = {
+                "equipment_tag": _clean_text(
+                    raw.get("equipment_tag"), limit=120
+                ).upper(),
+                "label": label,
+                "category": category,
+                "checkpoint_type": _cktype,
+                "recommended_hold_point": _normalise_hold_point(
+                    raw.get("recommended_hold_point")
+                ),
+                "source": source,
+                "notes": _clean_text(raw.get("notes"), limit=300),
+            }
+            if _type_corrected:
+                item_dict["_type_was_corrected"] = True
+            custom_items.append(item_dict)
 
     return {
         "hold_point_overrides": overrides,
@@ -2752,6 +2775,8 @@ def build_messages(
     """Build deterministic Ollama chat messages for a workflow task."""
     task_id = _coerce_task(task)
     prompt_context = _format_context_for_prompt(context)
+    if isinstance(prompt_context, dict):
+        prompt_context = _truncate_context(prompt_context)
     context_json = json.dumps(
         prompt_context, indent=2, default=str, ensure_ascii=False
     )

@@ -668,8 +668,8 @@ def audit_events_list(
 
     ``occurred_after_iso`` / ``occurred_before_iso`` are compared as strings —
     safe because ``occurred_at`` is stored ISO-8601 with the ``Z`` suffix and
-    that format sorts lexicographically. ``actor`` is a substring match
-    (case-insensitive on SQLite via LIKE).
+    that format sorts lexicographically. ``actor`` is a prefix match
+    (case-insensitive on SQLite via LIKE with no leading wildcard).
     """
     stmt = select(audit_events)
     if project_id is not None:
@@ -677,6 +677,7 @@ def audit_events_list(
     if event_types:
         stmt = stmt.where(audit_events.c.event_type.in_(event_types))
     if actor:
+        # Prefix search only — leading-wildcard would prevent index use
         stmt = stmt.where(audit_events.c.actor.like(f"{actor}%"))
     if occurred_after_iso:
         stmt = stmt.where(audit_events.c.occurred_at >= occurred_after_iso)

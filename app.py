@@ -107,6 +107,8 @@ def main() -> None:
     else:
         choice = label_to_page.get(choice, choice)
     PAGES[choice]()
+    # Best-effort scroll reset after page navigation.
+    st.markdown("<script>window.scrollTo(0, 0);</script>", unsafe_allow_html=True)
 
 
 if __name__ == "__main__":

@@ -600,3 +600,6 @@ class StagedUpload(BaseModel):
 
     # Extracted equipment facts
     equipment_facts: list[dict] = Field(default_factory=list)
+
+    # Optional pre-extracted text (passed through to commit to avoid double extraction)
+    extracted_text: str | None = None

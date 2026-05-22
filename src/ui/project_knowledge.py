@@ -227,6 +227,18 @@ def _render_weekly_checkin_tab(project_id: str) -> None:
         "Weekly check-in",
         "Capture team memory, ask Gemma for follow-up questions, and approve actions manually.",
     )
+
+    # Show pinned Q&A carry-overs from the chat tab
+    pinned = st.session_state.get(f"pk_pinned_{project_id}", [])
+    if pinned:
+        with st.expander(f"📋 {len(pinned)} saved Q&A carry-over(s)", expanded=True):
+            for i, note in enumerate(pinned):
+                st.markdown(note)
+                if st.button("Remove", key=f"pk_unpin_{i}_{project_id}"):
+                    pinned.pop(i)
+                    st.session_state[f"pk_pinned_{project_id}"] = pinned
+                    st.rerun()
+
     notes = weekly_checkin_service.list_notes(project_id)
     if notes:
         with st.expander(f"Previous weekly notes ({len(notes)})", expanded=False):
@@ -273,11 +285,14 @@ def _render_weekly_checkin_tab(project_id: str) -> None:
             height=80,
             key=f"weekly_decisions_{project_id}",
         )
+        reminders_key = f"weekly_reminders_{project_id}"
+        if pinned and reminders_key not in st.session_state:
+            st.session_state[reminders_key] = "\n\n".join(pinned)
         reminders = st.text_area(
             "Reminders / things Gemma should remember",
             placeholder="Things to bring up next week or keep in project memory.",
             height=80,
-            key=f"weekly_reminders_{project_id}",
+            key=reminders_key,
         )
 
     ready = _ai.render_ai_status(compact=True)
@@ -936,7 +951,8 @@ def _render_history(project_id: str) -> None:
         _suffix = hashlib.md5(item["question"].encode(), usedforsecurity=False).hexdigest()[:12]
         with st.container(border=True):
             st.markdown(f"**Question:** {item['question']}")
-            st.markdown(item["answer"])
+            answer_text = item["answer"]
+            st.markdown(answer_text)
             meta = []
             if item.get("model"):
                 meta.append(f"model `{item['model']}`")
@@ -946,6 +962,24 @@ def _render_history(project_id: str) -> None:
                 st.caption(
                     "Draft-only project knowledge answer: " + " · ".join(meta)
                 )
+            # Save to check-in carry-over (only for AI answers, not search-only)
+            if item.get("model") and answer_text:
+                _answer_hash = hashlib.md5(
+                    answer_text.encode(), usedforsecurity=False
+                ).hexdigest()[:8]
+                if st.button(
+                    "📌 Save this answer to weekly check-in",
+                    key=f"pk_pin_{_answer_hash}",
+                    help="Saves this Q&A to carry-over context in your next weekly check-in",
+                ):
+                    note_content = (
+                        f"**Q:** {item['question']}\n\n"
+                        f"**A (AI draft):** {answer_text}"
+                    )
+                    existing = st.session_state.get(f"pk_pinned_{project_id}", [])
+                    existing.append(note_content)
+                    st.session_state[f"pk_pinned_{project_id}"] = existing
+                    st.success("Saved to this session's check-in carry-overs.")
             _render_evidence(item.get("evidence") or [], suffix=_suffix)
 
 

@@ -27,7 +27,7 @@ import streamlit as st
 from src import config
 from src.domain.enums import TextDiffStatus
 from src.domain.errors import AppError
-from src.domain.models import ActionCreate, CompareRequest
+from src.domain.models import ActionCreate, CompareRequest, DocumentFilters
 from src.infrastructure.fmt import fmt_datetime_au
 from src.services import (
     action_service,
@@ -38,7 +38,7 @@ from src.services import (
     register_service,
 )
 from src.ui import _ai
-from src.ui._components import navigate_with_prefill
+from src.ui._components import navigate_with_prefill, status_badge
 
 _TASK_TRADE_OPTIONS = (
     "Mechanical",
@@ -52,6 +52,18 @@ _TASK_TRADE_OPTIONS = (
 )
 _TASK_PRIORITY_OPTIONS = ("Critical", "High", "Medium", "Low")
 _TASK_STATUS_OPTIONS = ("Open", "In Progress", "Done", "Cancelled")
+
+
+def _document_status(project_id: str, document_id: str | None) -> str:
+    if not document_id:
+        return ""
+    try:
+        for doc in register_service.list_documents(project_id, DocumentFilters(limit=1000)):
+            if doc.document_id == document_id:
+                return doc.status.value
+    except AppError:
+        return ""
+    return ""
 
 
 def _render_page_header() -> None:
@@ -192,7 +204,9 @@ def _render_picker(project_id: str) -> None:
         st.session_state[f"cmp_last_result_{project_id}"] = result.model_dump()
         st.session_state["cmp_last_left_label"] = labels[left]
         st.session_state["cmp_last_right_label"] = labels[right]
+        left_vs = next((v for v in versions if v.version_id == left), None)
         right_vs = next((v for v in versions if v.version_id == right), None)
+        st.session_state["cmp_last_left_doc_id"] = left_vs.document_id if left_vs else None
         st.session_state["cmp_last_right_doc_id"] = right_vs.document_id if right_vs else None
 
 
@@ -212,12 +226,29 @@ def _render_result(project_id: str) -> None:
         """,
         unsafe_allow_html=True,
     )
+    left_label = st.session_state.get("cmp_last_left_label", "")
+    right_label_val = st.session_state.get("cmp_last_right_label", "")
     st.caption(
         f"Compare id: `{compare_id}` &middot; "
-        f"Left: {st.session_state.get('cmp_last_left_label', '')} &middot; "
-        f"Right: {st.session_state.get('cmp_last_right_label', '')}",
+        f"Left: {left_label} &middot; "
+        f"Right: {right_label_val}",
         unsafe_allow_html=True,
     )
+    # Status badges for left and right documents
+    left_doc_id = st.session_state.get("cmp_last_left_doc_id")
+    right_doc_id_val = st.session_state.get("cmp_last_right_doc_id")
+    _lbl_col, _rbl_col = st.columns(2)
+    for _col, _doc_id, _side in (
+        (_lbl_col, left_doc_id, "Left"),
+        (_rbl_col, right_doc_id_val, "Right"),
+    ):
+        _doc_status = _document_status(project_id, _doc_id)
+        if _doc_status in ("Superseded",):
+            with _col:
+                status_badge(f"{_side}: Superseded", "warning")
+        elif _doc_status in ("Void",):
+            with _col:
+                status_badge(f"{_side}: Void", "critical")
 
     artifact = _read_compare_artifact(compare_id)
     preview = (artifact or {}).get("text_diff_preview")
@@ -541,6 +572,37 @@ def _render_equipment_review(
                 "eqdoc_prefill",
                 {"equipment_tag": tag},
             )
+
+    # ── Action shortcuts for Changed / Needs review rows ────────────────────
+    action_rows = [
+        r for r in rows
+        if r.get("status_class") in {"changed", "needs-review"}
+    ]
+    if action_rows:
+        action_cols = st.columns(min(len(action_rows), 4))
+        for idx, row in enumerate(action_rows):
+            tag = row.get("equipment_tag", "")
+            left_val = row.get("left_airflow", "")
+            right_val = row.get("right_airflow", "")
+            status_label = row.get("status_label", "")
+            if action_cols[idx % len(action_cols)].button(
+                f"{tag} Action",
+                key=f"cmp_eq_action_{compare_id}_{idx}_{tag}",
+                help=f"Create an action item from this equipment change ({status_label})",
+                use_container_width=True,
+            ):
+                navigate_with_prefill(
+                    "Action Register",
+                    "actions_prefill",
+                    {
+                        "title": f"Verify change: {tag}",
+                        "description": (
+                            f"Compare detected a change in airflow for {tag}. "
+                            f"Left: {left_val} → Right: {right_val}. Review required."
+                        ),
+                        "source_compare_id": compare_id,
+                    },
+                )
 
     # ── Save extracted airflow to Equipment Document Search ──────────────────
     if right_doc_id and rows:

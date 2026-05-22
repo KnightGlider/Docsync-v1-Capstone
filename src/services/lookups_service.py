@@ -24,12 +24,9 @@ import sqlalchemy as sa
 from src import config
 from src.persistence.db import get_conn
 from src.persistence.schema import (
-    action_items,
     audit_events,
-    defects,
     documents,
     equipment_document_facts,
-    rfis,
 )
 
 
@@ -93,45 +90,26 @@ def documents_for_picker(project_id: str) -> list[dict[str, Any]]:
 
 @functools.lru_cache(maxsize=256)
 def _cached_people_seen(project_id: str, _bust: str) -> list[str]:
-    """Internal cached implementation."""
+    """Internal cached implementation. Consolidates 4 tables into one UNION ALL."""
     with get_conn() as conn:
-        # Gather distinct names from multiple tables
-        raised_by = conn.execute(
-            sa.select(rfis.c.raised_by)
-            .where(rfis.c.project_id == project_id, rfis.c.raised_by.isnot(None))
-            .distinct()
-        ).scalars().fetchall()
-
-        closed_by = conn.execute(
-            sa.select(rfis.c.closed_by)
-            .where(rfis.c.project_id == project_id, rfis.c.closed_by.isnot(None))
-            .distinct()
-        ).scalars().fetchall()
-
-        reported_by = conn.execute(
-            sa.select(defects.c.location)
-            .where(
-                defects.c.project_id == project_id,
-                defects.c.location.isnot(None),
-            )
-            .distinct()
-        ).scalars().fetchall()
-
-        # Gather assignees from defects (note: defects don't have assignee column;
-        # using description search is not viable. Skipping defects assignee for now.)
-
-        assignee = conn.execute(
-            sa.select(action_items.c.assignee)
-            .where(
-                action_items.c.project_id == project_id,
-                action_items.c.assignee.isnot(None),
-            )
-            .distinct()
-        ).scalars().fetchall()
-
-    # Combine all names, deduplicate, and sort
-    all_names = list(set(raised_by + closed_by + reported_by + assignee))
-    return sorted([n for n in all_names if n])
+        # Single UNION ALL round-trip replaces 4 separate queries
+        rows = conn.execute(
+            sa.text("""
+                SELECT DISTINCT raised_by AS name FROM rfis
+                  WHERE project_id = :pid AND raised_by IS NOT NULL
+                UNION
+                SELECT DISTINCT closed_by FROM rfis
+                  WHERE project_id = :pid AND closed_by IS NOT NULL
+                UNION
+                SELECT DISTINCT location FROM defects
+                  WHERE project_id = :pid AND location IS NOT NULL
+                UNION
+                SELECT DISTINCT assignee FROM action_items
+                  WHERE project_id = :pid AND assignee IS NOT NULL
+            """),
+            {"pid": project_id},
+        ).fetchall()
+    return sorted([row[0] for row in rows if row[0]])
 
 
 def people_seen(project_id: str) -> list[str]:
@@ -163,27 +141,20 @@ def levels_seen(project_id: str) -> list[str]:
 
 @functools.lru_cache(maxsize=256)
 def _cached_areas_seen(project_id: str, _bust: str) -> list[str]:
-    """Internal cached implementation."""
+    """Internal cached implementation. Consolidates 2 queries into one UNION ALL."""
     with get_conn() as conn:
-        # Gather from documents.area and action_items.area (if they exist)
-        # Note: schema shows documents.area in the definition
-        doc_areas = conn.execute(
-            sa.select(documents.c.level)  # Note: documents doesn't have 'area' column
-            .where(documents.c.project_id == project_id)
-        ).scalars().fetchall()
-
-        action_areas = conn.execute(
-            sa.select(action_items.c.trade)  # Using trade as a proxy for area
-            .where(
-                action_items.c.project_id == project_id,
-                action_items.c.trade.isnot(None),
-            )
-            .distinct()
-        ).scalars().fetchall()
-
-    # Combine and deduplicate
-    all_areas = list(set(doc_areas + action_areas))
-    return sorted([a for a in all_areas if a])
+        # Single UNION ALL round-trip replaces 2 separate queries
+        rows = conn.execute(
+            sa.text("""
+                SELECT DISTINCT level AS area FROM documents
+                  WHERE project_id = :pid AND level IS NOT NULL AND length(level) > 0
+                UNION
+                SELECT DISTINCT trade FROM action_items
+                  WHERE project_id = :pid AND trade IS NOT NULL
+            """),
+            {"pid": project_id},
+        ).fetchall()
+    return sorted([row[0] for row in rows if row[0]])
 
 
 def areas_seen(project_id: str) -> list[str]:

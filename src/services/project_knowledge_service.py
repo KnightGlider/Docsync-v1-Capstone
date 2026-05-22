@@ -290,7 +290,11 @@ def build_messages(question: str, evidence: Sequence[KnowledgeHit]) -> list[dict
         "project data does not confirm it. Do not invent dates, drawing IDs, "
         "scope items, RFI numbers, equipment tags, dollar values, or approvals. "
         "Use Australian English and dd/mm/yyyy dates. The answer is advisory "
-        "only and does not save, create, approve, export, or update records."
+        "only and does not save, create, approve, export, or update records. "
+        "IMPORTANT: When citing an RFI or question marked [OPEN QUESTION], you "
+        "MUST explicitly state that this matter is STILL UNDER REVIEW and has "
+        "NOT been confirmed or resolved. Never treat an open RFI as confirmed "
+        "evidence."
     )
     evidence_text = "\n\n".join(evidence_blocks)
     user = (
@@ -488,11 +492,15 @@ def _rfi_sources(rows: Sequence[Mapping[str, Any]]) -> list[KnowledgeSource]:
     sources = []
     for row in rows:
         number = row.get("number") or row.get("rfi_id")
+        status = row.get("status", "")
+        status_label = (
+            "RESOLVED" if status in ("Closed", "Answered") else "OPEN QUESTION"
+        )
         sources.append(
             KnowledgeSource(
                 source_id=f"rfi:{row['rfi_id']}",
                 source_type="rfi",
-                title=f"RFI {number}: {row.get('title')}",
+                title=f"[{status_label}] RFI {number}: {row.get('title')} — {status}",
                 citation=f"RFIs > {number}",
                 text=_kv_text(row),
                 metadata={"rfi_id": row.get("rfi_id"), "number": row.get("number")},

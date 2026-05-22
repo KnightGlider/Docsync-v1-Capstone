@@ -415,17 +415,22 @@ def _index_document_equipment(
     *,
     actor: str,
     correlation_id: str | None,
+    preextracted_text: str | None = None,
 ) -> None:
     """Refresh the equipment evidence index for one document.
 
     This runs after the upload bytes are visible on disk. It is automatic but
     conservative: only deterministic facts from extractable text are persisted.
+
+    ``preextracted_text`` may be supplied by callers that already extracted the
+    document text (e.g. ``commit_staged_upload`` with a populated
+    ``StagedUpload.extracted_text``) to avoid reading the file a second time.
     """
     with get_conn() as conn:
         doc = documents_get(conn, document_id)
         if doc is None or doc["project_id"] != project_id:
             return
-        text = _document_text_for_equipment_index(doc["stored_path"])
+        text = preextracted_text if preextracted_text is not None else _document_text_for_equipment_index(doc["stored_path"])
         if text.startswith("[PDF text unavailable"):
             text = ""
         now = _now_iso_utc()
@@ -1766,7 +1771,13 @@ def commit_staged_upload(
     staged: StagedUpload,
     actor: str = "local_user",
 ) -> str:
-    """Commit a previewed upload. Delegates entirely to upload_documents()."""
+    """Commit a previewed upload. Delegates entirely to upload_documents().
+
+    If ``staged.extracted_text`` is populated (e.g. set by a caller that
+    extracted PDF text before the upload dialog), the equipment index is
+    re-built from that text instead of re-reading the file from disk,
+    eliminating a second extraction round-trip (P3-E).
+    """
     patch = DocumentPatch(
         title=staged.detected_title or None,
         family_id=staged.detected_family or None,
@@ -1787,4 +1798,24 @@ def commit_staged_upload(
         overrides=[patch],
         actor=actor,
     )
-    return results[0].document_id
+    document_id = results[0].document_id
+    if staged.extracted_text is not None:
+        # Re-index using pre-extracted text to avoid a second disk read.
+        try:
+            _index_document_equipment(
+                project_id,
+                document_id,
+                actor=actor,
+                correlation_id=None,
+                preextracted_text=staged.extracted_text,
+            )
+        except Exception as exc:  # noqa: BLE001
+            log.warning(
+                "commit_staged_reindex_failed",
+                extra={
+                    "project_id": project_id,
+                    "document_id": document_id,
+                    "error": str(exc),
+                },
+            )
+    return document_id

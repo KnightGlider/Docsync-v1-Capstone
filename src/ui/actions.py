@@ -12,7 +12,9 @@ through ``action_service``.
 
 from __future__ import annotations
 
+import io as _io
 from datetime import date
+from datetime import date as _d
 from html import escape
 
 import pandas as pd
@@ -146,6 +148,25 @@ def _date_from_iso(raw: str | None) -> date | None:
 
 def _fmt_raw_date(raw: str | None) -> str:
     return fmt_date_au(_date_from_iso(raw))
+
+
+def _urgency_dot(due_date: str | None, status: str) -> str:
+    """Return coloured dot emoji based on due date urgency."""
+    if status in ("Done", "Closed"):
+        return "✅"
+    if not due_date:
+        return "⚪"
+    try:
+        diff = (_d.fromisoformat(due_date[:10]) - _d.today()).days
+        if diff < 0:
+            return "🔴"   # overdue
+        elif diff <= 7:
+            return "🟡"   # due soon
+        elif diff <= 30:
+            return "🟢"   # due this month
+        return "⚪"
+    except Exception:
+        return "⚪"
 
 
 def _create_form(project_id: str) -> None:
@@ -331,8 +352,8 @@ def _rows_to_df(rows: list[dict]) -> pd.DataFrame:
             row.get("due_date"), row["status"], closed_statuses=closed, today=today
         )
         due_display = _fmt_raw_date(row.get("due_date"))
-        if overdue and due_display:
-            due_display = f"🔴 {due_display}"
+        dot = _urgency_dot(row.get("due_date"), row["status"])
+        due_display = f"{dot} {due_display}" if due_display else dot
         out.append(
             {
                 "Title": row["title"],
@@ -706,3 +727,31 @@ def render() -> None:
                     )
     with detail_col:
         _render_detail(project_id, rows)
+
+    with st.expander("Export actions as CSV"):
+        if st.button("Generate CSV", key="act_csv_btn"):
+            export_rows = [
+                {
+                    "action_id": r.get("action_id", ""),
+                    "title": r.get("title", ""),
+                    "priority": r.get("priority", ""),
+                    "status": r.get("status", ""),
+                    "owner": r.get("assignee", ""),
+                    "due_date": r.get("due_date", ""),
+                    "area": r.get("area", ""),
+                    "trade": r.get("trade", ""),
+                    "source_compare_id": r.get("source_compare_id", ""),
+                    "source_document_id": r.get("source_document_id", ""),
+                }
+                for r in rows
+            ]
+            df_export = pd.DataFrame(export_rows)
+            buf = _io.BytesIO()
+            df_export.to_csv(buf, index=False)
+            st.download_button(
+                "Download CSV",
+                data=buf.getvalue(),
+                file_name=f"actions_{_d.today().isoformat()}.csv",
+                mime="text/csv",
+                key="act_csv_dl",
+            )
