@@ -31,6 +31,26 @@ _STATUS_KIND = {
 }
 
 
+def _rfi_age_label(created_at: str | None) -> str:
+    if not created_at:
+        return ""
+    try:
+        dt = date.fromisoformat(created_at[:10])
+        days = (date.today() - dt).days
+        return f"{days}d open"
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def _is_overdue(due_date: str | None, status: str) -> bool:
+    if status in ("Closed", "Answered") or not due_date:
+        return False
+    try:
+        return date.fromisoformat(due_date[:10]) < date.today()
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def _require_project() -> str | None:
     pid = st.session_state.get("sel_project_id")
     if not pid:
@@ -385,6 +405,17 @@ def _render_detail(project_id: str, rows: list[dict], key: str) -> None:
     row = next(r for r in rows if r["rfi_id"] == picked)
     with st.container(border=True):
         _render_panel_title("RFI detail", "Selected query, links, and close controls.")
+        subject = row.get("title", row.get("rfi_id", ""))
+        if _is_overdue(row.get("response_due_date"), row["status"]):
+            st.markdown(
+                f'<span style="color:#C0392B;font-weight:bold">{escape(subject)}</span>',
+                unsafe_allow_html=True,
+            )
+        else:
+            st.markdown(f"**{escape(subject)}**", unsafe_allow_html=True)
+        age = _rfi_age_label(row.get("raised_date"))
+        if age:
+            st.caption(age)
         col_status, col_due = st.columns([1, 3])
         with col_status:
             status_badge(row["status"], _STATUS_KIND.get(row["status"], "info"))
@@ -536,3 +567,31 @@ def render() -> None:
         ]
 
     _render_tab(project_id, visible_rows, status_filter.lower().replace(" ", "_"))
+
+    import io as _io
+
+    with st.expander("Export RFI summary as CSV"):
+        if st.button("Generate CSV", key="rfi_export_csv_btn"):
+            export_rows = [
+                {
+                    "rfi_id": r.get("rfi_id", ""),
+                    "title": r.get("title", ""),
+                    "status": r.get("status", ""),
+                    "raised_date": r.get("raised_date", ""),
+                    "response_due_date": r.get("response_due_date", ""),
+                    "raised_by": r.get("raised_by", ""),
+                    "is_overdue": r.get("is_overdue", ""),
+                    "created_at": r.get("created_at", ""),
+                }
+                for r in visible_rows
+            ]
+            df_export = pd.DataFrame(export_rows)
+            buf = _io.BytesIO()
+            df_export.to_csv(buf, index=False)
+            st.download_button(
+                "Download CSV",
+                data=buf.getvalue(),
+                file_name=f"rfis_{date.today().isoformat()}.csv",
+                mime="text/csv",
+                key="rfi_csv_download",
+            )

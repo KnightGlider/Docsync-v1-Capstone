@@ -245,7 +245,7 @@ def _csv_export_bytes(rows: list[dict]) -> bytes:
         "raised_date",
         "target_close_date",
         "status",
-        "photo_path",
+        "photo_filename",
         "closed_date",
         "resolution_notes",
     ]
@@ -254,7 +254,11 @@ def _csv_export_bytes(rows: list[dict]) -> bytes:
     writer = csv.DictWriter(buf, fieldnames=columns)
     writer.writeheader()
     for row in rows:
-        writer.writerow({col: row.get(col) or "" for col in columns})
+        export_row = {col: row.get(col) or "" for col in columns}
+        export_row["photo_filename"] = (
+            Path(row["photo_path"]).name if row.get("photo_path") else ""
+        )
+        writer.writerow(export_row)
     return buf.getvalue().encode("utf-8")
 
 
@@ -396,6 +400,23 @@ def _render_detail(project_id: str, rows: list[dict], key: str) -> None:
                             f"Equipment: {row.get('equipment_tag') or '—'}."
                         ),
                         "related_equipment_tag": row.get("equipment_tag"),
+                    },
+                )
+        if row.get("status") not in ("Closed",):
+            if st.button(
+                "Raise RFI from this defect",
+                key=f"def_to_rfi_{row['defect_id']}",
+            ):
+                navigate_with_prefill(
+                    "RFIs",
+                    "rfis_prefill",
+                    {
+                        "subject": f"Defect: {row.get('description', row['defect_id'])[:80]}",
+                        "description": (
+                            f"Raised from defect {row['defect_id']}. "
+                            f"{row.get('description', '')}"
+                        )[:500],
+                        "trade": row.get("trade", ""),
                     },
                 )
         if row["status"] != DefectStatus.CLOSED.value:
@@ -575,17 +596,18 @@ def render() -> None:
     closed_rows = [r for r in all_rows if r["status"] == DefectStatus.CLOSED.value]
     _render_summary(all_rows, open_rows, closed_rows)
 
+    visible_rows = _filter_rows(all_rows)
+
     col_count, col_download = st.columns([3, 1])
-    col_count.markdown(f"**{len(all_rows)} defect(s)**")
+    col_count.markdown(f"**{len(visible_rows)} defect(s) visible**")
     col_download.download_button(
         "Download CSV",
-        data=_csv_export_bytes(all_rows),
+        data=_csv_export_bytes(visible_rows),
         file_name=f"defects_{project_id}_{date.today():%Y%m%d}.csv",
         mime="text/csv",
-        disabled=not all_rows,
+        disabled=not visible_rows,
         use_container_width=True,
         key="defect_download_csv",
     )
 
-    visible_rows = _filter_rows(all_rows)
     _render_grouped_tabs(project_id, visible_rows)

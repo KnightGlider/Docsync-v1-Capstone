@@ -18,11 +18,13 @@ from src.domain.errors import AppError
 from src.domain.models import ProjectCreate
 from src.infrastructure.fmt import fmt_datetime_au
 from src.services import (
+    action_service,
     audit_service,
     ai_workflow_service,
     demo_service,
     project_service,
     review_queue_service,
+    rfi_service,
 )
 from src.ui import _ai
 from src.ui._components import navigate_with_prefill
@@ -287,6 +289,75 @@ def _render_kpis(metrics: dict) -> None:
             navigate_with_prefill("Review Queue", "_home_rq_nav", {})
 
 
+def _render_todays_priorities(project_id: str) -> None:
+    """Show a compact card with RFIs due today and critical open actions."""
+    today = date.today().isoformat()
+
+    try:
+        all_rfis = rfi_service.list(project_id)
+        all_actions = action_service.list(project_id)
+    except Exception:  # noqa: BLE001
+        return
+
+    rfis_due = [
+        r for r in all_rfis
+        if r.get("response_due_date") == today
+        and r.get("status") not in ("Closed", "Answered")
+    ]
+    actions_critical = [
+        a for a in all_actions
+        if a.get("priority") == "Critical"
+        and a.get("status") not in ("Done", "Closed")
+    ]
+
+    total = len(rfis_due) + len(actions_critical)
+    if total == 0:
+        return
+
+    with st.expander(f"Today's priorities — {total} item(s) need attention", expanded=True):
+        if rfis_due:
+            st.markdown("**RFIs due today:**")
+            for r in rfis_due[:5]:
+                col_a, col_b = st.columns([4, 1])
+                col_a.markdown(f"- {r.get('title', r.get('rfi_id', ''))}")
+                if col_b.button("Open", key=f"home_rfi_{r['rfi_id']}"):
+                    navigate_with_prefill("RFIs", "rfis_prefill", {"entity_id": r["rfi_id"]})
+        if actions_critical:
+            st.markdown("**Critical open actions:**")
+            for a in actions_critical[:5]:
+                col_a, col_b = st.columns([4, 1])
+                col_a.markdown(f"- {a.get('title', a.get('action_id', ''))}")
+                if col_b.button("Open", key=f"home_act_{a['action_id']}"):
+                    navigate_with_prefill("Action Register", "actions_prefill", {"entity_id": a["action_id"]})
+
+
+def _render_stale_warnings(project_id: str, metrics: dict) -> None:
+    """Surface advisory warnings when key project metrics look stale."""
+    warnings = []
+
+    if metrics.get("open_actions", 0) > 10:
+        warnings.append(
+            (
+                "warning",
+                f"**{metrics['open_actions']} open actions** — consider reviewing the Action Register.",
+            )
+        )
+
+    if metrics.get("open_rfis", 0) > 5:
+        warnings.append(
+            (
+                "info",
+                f"**{metrics['open_rfis']} open RFIs** — check for responses due soon.",
+            )
+        )
+
+    for kind, msg in warnings:
+        if kind == "warning":
+            st.warning(msg)
+        else:
+            st.info(msg)
+
+
 def _render_continue_strip(project_id: str) -> None:
     try:
         recent = audit_service.list_events(project_id, limit=3)
@@ -526,6 +597,7 @@ def render() -> None:
     metrics = _collect_home_metrics(selected)
     metrics["attention_count"] = review_queue_service.count_attention_items(selected)
     _render_kpis(metrics)
+    _render_stale_warnings(selected, metrics)
 
     if current is not None:
         report_md = _build_status_report(current, metrics)
@@ -538,6 +610,7 @@ def render() -> None:
         )
 
     _render_continue_strip(selected)
+    _render_todays_priorities(selected)
     _render_today_focus(selected)
 
     activity_col, health_col = st.columns([1.45, 1])
