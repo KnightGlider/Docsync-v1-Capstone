@@ -160,12 +160,29 @@ begin
 end;
 
 function DetectVRAMMB: Integer;
+// NOTE: Win32_VideoController.AdapterRAM is a 32-bit field — cards with
+// exactly 4GB, 8GB, etc. wrap to 0. We use nvidia-smi first (accurate for
+// all NVIDIA cards), then fall back to WMI cast as uint64 for AMD/Intel.
 var
   TmpFile: String;
 begin
   TmpFile := ExpandConstant('{tmp}\docsync_vram.txt');
   RunPS(
-    'try{$v=(Get-WmiObject Win32_VideoController|Sort AdapterRAM -Desc|Select -First 1).AdapterRAM; if($v){[math]::Round($v/1MB)}else{0}}catch{0}',
+    'try{' +
+      // Try nvidia-smi first (reliable, returns MB directly)
+      '$smi=@("C:\Windows\System32\nvidia-smi.exe",' +
+             '"C:\Program Files\NVIDIA Corporation\NVSMI\nvidia-smi.exe")' +
+            '|Where-Object{Test-Path $_}|Select-Object -First 1;' +
+      'if($smi){' +
+        '$mem=& $smi --query-gpu=memory.total --format=csv,noheader,nounits 2>$null;' +
+        '[int]($mem|Select-Object -First 1).Trim()' +
+      '}else{' +
+        // WMI fallback: cast to uint64 to handle 32-bit overflow correctly
+        '$c=Get-WmiObject Win32_VideoController|Sort-Object AdapterRAM -Desc|Select-Object -First 1;' +
+        '$r=[uint64]$c.AdapterRAM;' +
+        'if($r -gt 0){[math]::Round($r/1MB)}else{0}' +
+      '}' +
+    '}catch{0}',
     TmpFile
   );
   Result := StrToIntDef(ReadFirstLine(TmpFile), 0);
@@ -189,7 +206,16 @@ var
 begin
   TmpFile := ExpandConstant('{tmp}\docsync_gpu.txt');
   RunPS(
-    'try{(Get-WmiObject Win32_VideoController|Sort AdapterRAM -Desc|Select -First 1).Name}catch{"Unknown GPU"}',
+    'try{' +
+      '$smi=@("C:\Windows\System32\nvidia-smi.exe",' +
+             '"C:\Program Files\NVIDIA Corporation\NVSMI\nvidia-smi.exe")' +
+            '|Where-Object{Test-Path $_}|Select-Object -First 1;' +
+      'if($smi){' +
+        '(& $smi --query-gpu=name --format=csv,noheader 2>$null|Select-Object -First 1).Trim()' +
+      '}else{' +
+        '(Get-WmiObject Win32_VideoController|Sort-Object AdapterRAM -Desc|Select-Object -First 1).Name' +
+      '}' +
+    '}catch{"Unknown GPU"}',
     TmpFile
   );
   Result := ReadFirstLine(TmpFile);
