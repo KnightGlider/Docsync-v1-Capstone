@@ -16,6 +16,51 @@ from xml.etree import ElementTree
 
 import pandas as pd
 
+# ── HVAC column-header normalisation ────────────────────────────────────────
+
+# Map of normalised (lowercase, no units) header fragments → canonical attribute.
+# Checked in insertion order; first match wins.
+HVAC_CANONICAL_ATTRS: dict[str, str] = {
+    "supply air flow": "supply_airflow",
+    "supply airflow": "supply_airflow",
+    "sa flow": "supply_airflow",
+    "return air flow": "return_airflow",
+    "return airflow": "return_airflow",
+    "ra flow": "return_airflow",
+    "cooling capacity": "cooling_capacity_kw",
+    "cooling cap": "cooling_capacity_kw",
+    "heating capacity": "heating_capacity_kw",
+    "heating cap": "heating_capacity_kw",
+    "fan motor": "motor_kw",
+    "motor kw": "motor_kw",
+    "refrigerant type": "refrigerant_type",
+    "ref type": "refrigerant_type",
+    "refrigerant": "refrigerant_type",
+}
+
+_UNITS_PAREN_RE = re.compile(r"\s*\([^)]*\)\s*$")
+_MULTI_SPACE_RE = re.compile(r"\s+")
+
+
+def normalise_excel_header(header: str) -> str:
+    """Normalise an Excel column header to a canonical HVAC attribute name.
+
+    Steps:
+    1. Strip leading/trailing whitespace.
+    2. Remove trailing units in parentheses, e.g. "(L/s)", "(kW)".
+    3. Lowercase and collapse multiple spaces to one.
+    4. Check against HVAC_CANONICAL_ATTRS (longest-key-first matching via dict order).
+    5. Fallback: convert spaces/hyphens to underscores (snake_case).
+    """
+    stripped = header.strip()
+    no_units = _UNITS_PAREN_RE.sub("", stripped).strip()
+    lowered = _MULTI_SPACE_RE.sub(" ", no_units).lower()
+    for fragment, canonical in HVAC_CANONICAL_ATTRS.items():
+        if lowered == fragment or lowered.startswith(fragment + " "):
+            return canonical
+    return lowered.replace(" ", "_").replace("-", "_")
+
+
 _NS = {"a": "http://schemas.openxmlformats.org/spreadsheetml/2006/main"}
 
 # Module-level cache keyed by (path_str, mtime_ns, size_bytes).
