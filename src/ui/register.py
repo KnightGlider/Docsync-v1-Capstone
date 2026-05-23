@@ -1415,6 +1415,55 @@ def _render_equipment_in_file(project_id: str, doc) -> None:
             st.rerun()
         return
 
+    # ── AI Extraction augmentation ────────────────────────────────────────
+    ai_pending_key = f"ai_pending_facts_{doc.document_id}"
+    _ai_available = False
+    try:
+        from src.services import local_ai_service as _lai
+        _ai_available = _lai.is_available()
+    except Exception:
+        pass
+
+    if _ai_available:
+        if st.button(
+            "🤖 AI Extract",
+            key=f"ai_extract_{doc.document_id}",
+            help="Ask AI to extract additional equipment facts from this document.",
+            use_container_width=True,
+        ):
+            import sqlalchemy as _sa
+            from src.persistence.db import get_conn as _gc
+            from src.persistence.schema import staged_uploads
+            from src.services import ai_workflow_service as _aiwf
+            with _gc() as _conn:
+                staged_row = _conn.execute(
+                    _sa.select(staged_uploads.c.extracted_text).where(
+                        staged_uploads.c.document_id == doc.document_id
+                    )
+                ).fetchone()
+            doc_text = (staged_row["extracted_text"] if staged_row else "") or ""
+            if not doc_text.strip():
+                st.warning("No extractable text available for AI extraction (image-only PDF?).")
+            else:
+                known_tags = list({f.equipment_tag for f in facts})
+                with st.spinner("AI extracting equipment facts…"):
+                    try:
+                        result = _aiwf.equipment_fact_extract(
+                            project_id,
+                            {"document_text": doc_text[:40_000], "known_tags": known_tags},
+                            actor=config.settings.default_actor,
+                        )
+                        ai_rows = _aiwf.parse_equipment_facts_extract(result.content)
+                        st.session_state[ai_pending_key] = ai_rows
+                        if ai_rows:
+                            st.success(f"AI found {len(ai_rows)} fact(s). Review and save below.")
+                        else:
+                            st.info("AI found no additional facts in this document.")
+                    except Exception as exc:
+                        st.warning(f"AI extraction unavailable: {exc}")
+
+    ai_pending: list[dict] = st.session_state.get(ai_pending_key, [])
+
     # Success redirect panel (R-1)
     if is_saved:
         st.success(f"✅ Saved equipment fact(s) for this document.")
@@ -1433,10 +1482,13 @@ def _render_equipment_in_file(project_id: str, doc) -> None:
     placeholder_save_all = col_save_all.empty()
     placeholder_reject_low = col_reject_low.empty()
 
-    editor_rows = _equipment_editor_rows(doc, filtered_facts)
+    if ai_pending:
+        editor_rows = _merge_ai_facts(filtered_facts, ai_pending)
+    else:
+        editor_rows = _equipment_editor_rows(doc, filtered_facts)
     equipment_count = len(editor_rows)
     conflict_count = len(
-        [row for row in editor_rows if row.get("Attribute") not in {"mentioned", ""}]
+        [row for row in editor_rows if row.get("Attribute", row.get("attribute", "")) not in {"mentioned", ""}]
     )
     st.markdown(
         f"""
@@ -1452,20 +1504,33 @@ def _render_equipment_in_file(project_id: str, doc) -> None:
     import pandas as _pd
     editor_df = _pd.DataFrame(editor_rows)
 
-    edited = st.data_editor(
-        editor_df,
-        use_container_width=True,
-        hide_index=True,
-        num_rows="dynamic",
-        key=f"equipment_facts_editor_{doc.document_id}",
-        column_config={
+    if ai_pending:
+        _col_config = {
+            "keep": st.column_config.CheckboxColumn("✓", width="small"),
+            "equipment_tag": st.column_config.TextColumn("Tag", width="small"),
+            "attribute": st.column_config.TextColumn("Attribute"),
+            "value": st.column_config.TextColumn("Value"),
+            "unit": st.column_config.TextColumn("Unit", width="small"),
+            "source": st.column_config.TextColumn("Source", width="small"),
+            "confidence": st.column_config.TextColumn("Conf.", width="small"),
+        }
+    else:
+        _col_config = {
             "Keep": st.column_config.CheckboxColumn("Keep", help="Untick to remove on save."),
             "Attribute": st.column_config.SelectboxColumn(
                 "Attribute",
                 options=["airflow", "water_flow", "mentioned"],
             ),
             "Evidence": st.column_config.TextColumn("Evidence", width="large"),
-        },
+        }
+
+    edited = st.data_editor(
+        editor_df,
+        use_container_width=True,
+        hide_index=True,
+        num_rows="dynamic",
+        key=f"equipment_facts_editor_{doc.document_id}",
+        column_config=_col_config,
     )
 
     # G-4: Unsaved changes state tracking
@@ -1479,17 +1544,39 @@ def _render_equipment_in_file(project_id: str, doc) -> None:
     with placeholder_save_all:
         if st.button("💾 Save all reviewed facts", key=f"save_all_facts_{doc.document_id}", use_container_width=True):
             _edited_rows = edited.to_dict("records") if isinstance(edited, _pd.DataFrame) else list(edited)
-            payload = [
-                {
-                    "equipment_tag": row.get("Tag"),
-                    "equipment_type": row.get("Type"),
-                    "attribute": row.get("Attribute"),
-                    "value": row.get("Value"),
-                    "unit": row.get("Unit"),
-                    "evidence": row.get("Evidence"),
-                }
-                for row in _edited_rows
-            ]
+            if ai_pending:
+                payload = [
+                    {
+                        "equipment_tag": row.get("equipment_tag"),
+                        "equipment_type": None,
+                        "attribute": row.get("attribute"),
+                        "value": row.get("value"),
+                        "unit": row.get("unit") or None,
+                        "evidence": None,
+                        "source": row.get("source") or "manual_review",
+                        "confidence": (
+                            {"high": 0.9, "medium": 0.7, "low": 0.5}.get(
+                                str(row.get("confidence", "")), 1.0
+                            )
+                            if isinstance(row.get("confidence"), str)
+                            else float(row.get("confidence") or 1.0)
+                        ),
+                    }
+                    for row in _edited_rows
+                    if row.get("keep") and str(row.get("equipment_tag") or "").strip()
+                ]
+            else:
+                payload = [
+                    {
+                        "equipment_tag": row.get("Tag"),
+                        "equipment_type": row.get("Type"),
+                        "attribute": row.get("Attribute"),
+                        "value": row.get("Value"),
+                        "unit": row.get("Unit"),
+                        "evidence": row.get("Evidence"),
+                    }
+                    for row in _edited_rows
+                ]
             try:
                 register_service.save_equipment_facts_for_document(
                     project_id,
@@ -1500,6 +1587,7 @@ def _render_equipment_in_file(project_id: str, doc) -> None:
             except AppError as exc:
                 st.error(exc.message)
             else:
+                st.session_state.pop(ai_pending_key, None)
                 st.session_state[f"facts_saved_{doc.document_id}"] = True
                 st.session_state["_has_unsaved_changes"] = False
                 _mark_register_dirty(project_id, library=False)
@@ -1544,18 +1632,40 @@ def _render_equipment_in_file(project_id: str, doc) -> None:
             if isinstance(edited, _pd.DataFrame)
             else list(edited)
         )
-        payload = [
-            {
-                "equipment_tag": row.get("Tag"),
-                "equipment_type": row.get("Type"),
-                "attribute": row.get("Attribute"),
-                "value": row.get("Value"),
-                "unit": row.get("Unit"),
-                "evidence": row.get("Evidence"),
-            }
-            for row in _edited_rows
-            if row.get("Keep", True)
-        ]
+        if ai_pending:
+            payload = [
+                {
+                    "equipment_tag": row.get("equipment_tag"),
+                    "equipment_type": None,
+                    "attribute": row.get("attribute"),
+                    "value": row.get("value"),
+                    "unit": row.get("unit") or None,
+                    "evidence": None,
+                    "source": row.get("source") or "manual_review",
+                    "confidence": (
+                        {"high": 0.9, "medium": 0.7, "low": 0.5}.get(
+                            str(row.get("confidence", "")), 1.0
+                        )
+                        if isinstance(row.get("confidence"), str)
+                        else float(row.get("confidence") or 1.0)
+                    ),
+                }
+                for row in _edited_rows
+                if row.get("keep") and str(row.get("equipment_tag") or "").strip()
+            ]
+        else:
+            payload = [
+                {
+                    "equipment_tag": row.get("Tag"),
+                    "equipment_type": row.get("Type"),
+                    "attribute": row.get("Attribute"),
+                    "value": row.get("Value"),
+                    "unit": row.get("Unit"),
+                    "evidence": row.get("Evidence"),
+                }
+                for row in _edited_rows
+                if row.get("Keep", True)
+            ]
         try:
             register_service.save_equipment_facts_for_document(
                 project_id,
@@ -1566,6 +1676,7 @@ def _render_equipment_in_file(project_id: str, doc) -> None:
         except AppError as exc:
             st.error(exc.message)
         else:
+            st.session_state.pop(ai_pending_key, None)
             st.session_state[f"facts_saved_{doc.document_id}"] = True
             st.session_state["_has_unsaved_changes"] = False
             _mark_register_dirty(project_id, library=False)
@@ -1603,6 +1714,43 @@ def _equipment_editor_rows(doc, facts) -> list[dict[str, Any]]:
             }
         )
     return rows
+
+
+def _merge_ai_facts(existing_facts: list, ai_rows: list[dict]) -> list[dict]:
+    """Merge AI-extracted rows with existing fact rows for the review editor.
+
+    AI rows for (tag, attribute) pairs not already in existing_facts are appended.
+    Returns list of plain dicts with keys: keep, equipment_tag, attribute, value,
+    unit, source, confidence.
+    """
+    existing_keys: set[tuple[str, str]] = {
+        (f.equipment_tag, f.attribute) for f in existing_facts
+    }
+    merged: list[dict] = []
+    for f in existing_facts:
+        merged.append({
+            "keep": True,
+            "equipment_tag": f.equipment_tag,
+            "attribute": f.attribute,
+            "value": f.value or "",
+            "unit": f.unit or "",
+            "source": getattr(f, "source", "regex"),
+            "confidence": getattr(f, "confidence", 1.0),
+        })
+    for ai in ai_rows:
+        key = (ai.get("tag", ""), ai.get("attribute", ""))
+        if key in existing_keys:
+            continue
+        merged.append({
+            "keep": ai.get("confidence") in ("high", "medium"),
+            "equipment_tag": ai.get("tag", ""),
+            "attribute": ai.get("attribute", ""),
+            "value": ai.get("value", ""),
+            "unit": ai.get("unit") or "",
+            "source": "ai",
+            "confidence": ai.get("confidence", "low"),
+        })
+    return merged
 
 
 def _flow_from_evidence(evidence: str) -> tuple[str, str] | None:
