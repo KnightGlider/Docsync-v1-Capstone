@@ -311,7 +311,7 @@ def _render_recently_touched_equipment(project_id: str) -> None:
     events = audit_service.list_events(project_id, event_types=["equipment_canonical_set"], limit=20)
     tags_seen = []
     for e in events:
-        tag = (e.get("payload") or {}).get("equipment_tag")
+        tag = (e.payload or {}).get("equipment_tag")
         if tag and tag not in tags_seen:
             tags_seen.append(tag)
         if len(tags_seen) >= 6:
@@ -333,7 +333,7 @@ def _render_data_freshness(project_id: str) -> None:
     def _age(events):
         if not events:
             return "Never"
-        ts = events[0].get("occurred_at","")[:10]
+        ts = (events[0].occurred_at or "")[:10]
         return ts or "Unknown"
 
     st.markdown("**Data freshness**")
