@@ -271,7 +271,9 @@ def patch_many(
         return 0
     with get_conn() as conn:
         conn.execute(
-            defects.update().where(defects.c.defect_id.in_(defect_ids)).values(**fields)
+            defects.update()
+            .where(defects.c.defect_id.in_(defect_ids), defects.c.project_id == project_id)
+            .values(**fields)
         )
         audit_service.record(
             event_type="defect_patch_many",

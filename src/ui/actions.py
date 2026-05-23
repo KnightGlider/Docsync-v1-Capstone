@@ -22,20 +22,19 @@ import streamlit as st
 
 from src import config
 from src.domain.enums import ActionPriority, ActionStatus
-from src.infrastructure.fmt import is_overdue
 from src.domain.errors import AppError
 from src.domain.models import ActionCreate, ActionPatch
-from src.infrastructure.fmt import fmt_date_au
+from src.infrastructure.fmt import fmt_date_au, is_overdue
 from src.services import action_service, timeline_service
 from src.ui._components import (
     get_page_filters,
     navigate_with_prefill,
-    set_page_filters,
-    status_badge,
-    render_last_changed,
     render_ask_about_button,
     render_copy_summary,
+    render_last_changed,
     render_record_health_strip,
+    set_page_filters,
+    status_badge,
 )
 from src.ui._pickers import person_picker
 
@@ -63,6 +62,45 @@ _TRADE_OPTIONS = (
     "Procurement",
     "Other",
 )
+_OPEN_ACTION_STATUSES = {ActionStatus.OPEN.value, ActionStatus.IN_PROGRESS.value}
+
+
+def _detect_timeline_drift(action: dict, task: dict) -> list[str]:
+    """Return user-visible differences between an action and linked task."""
+    diffs: list[str] = []
+    if (action.get("title") or "").strip() != (task.get("title") or "").strip():
+        diffs.append("title")
+    action_due = (action.get("due_date") or "")[:10]
+    task_end = (task.get("end_date") or "")[:10]
+    if action_due and task_end and action_due != task_end:
+        diffs.append("due date")
+    if (action.get("priority") or "Medium") != (task.get("priority") or "Medium"):
+        diffs.append("priority")
+    action_trade = action.get("trade") or "Other"
+    task_trade = task.get("trade") or "Other"
+    if action_trade != task_trade:
+        diffs.append("trade")
+    return diffs
+
+
+def _timeline_sync_state(project_id: str, action: dict) -> dict:
+    linked_tasks = timeline_service.list_tasks_for_action(project_id, action["action_id"])
+    if not linked_tasks:
+        return {
+            "label": "Not on timeline",
+            "kind": "warning",
+            "tasks": [],
+            "diffs": [],
+        }
+    diffs = sorted({d for task in linked_tasks for d in _detect_timeline_drift(action, task)})
+    if diffs:
+        return {
+            "label": "Timeline task out of date",
+            "kind": "critical",
+            "tasks": linked_tasks,
+            "diffs": diffs,
+        }
+    return {"label": "Synced", "kind": "success", "tasks": linked_tasks, "diffs": []}
 
 
 def _require_project() -> str | None:
@@ -118,12 +156,23 @@ def _render_panel_title(title: str, detail: str) -> None:
     )
 
 
-def _render_summary(rows: list[dict]) -> None:
+def _render_summary(rows: list[dict], sync_by_action: dict[str, dict] | None = None) -> None:
     open_rows = [row for row in rows if row["status"] == ActionStatus.OPEN.value]
     due_rows = [row for row in rows if row.get("due_date")]
     critical = sum(1 for row in rows if row["priority"] == ActionPriority.CRITICAL.value)
     high = sum(1 for row in rows if row["priority"] == ActionPriority.HIGH.value)
     sourced = sum(1 for row in rows if row.get("source_compare_id") or row.get("source_document_id"))
+    not_on_timeline = 0
+    out_of_date = 0
+    if sync_by_action:
+        not_on_timeline = sum(
+            1 for state in sync_by_action.values() if state["label"] == "Not on timeline"
+        )
+        out_of_date = sum(
+            1
+            for state in sync_by_action.values()
+            if state["label"] == "Timeline task out of date"
+        )
     stats = [
         ("Actions", str(len(rows)), "matching filters", False),
         ("Open", str(len(open_rows)), "active work", bool(open_rows)),
@@ -131,6 +180,8 @@ def _render_summary(rows: list[dict]) -> None:
         ("High", str(high), "priority", high > 0),
         ("Due dated", str(len(due_rows)), "scheduled", False),
         ("Sourced", str(sourced), "traceable", False),
+        ("Not on timeline", str(not_on_timeline), "open actions", not_on_timeline > 0),
+        ("Timeline drift", str(out_of_date), "needs review", out_of_date > 0),
     ]
     html = ["<div class='ds-action-summary'>"]
     for label, value, detail, is_risk in stats:
@@ -384,16 +435,11 @@ def _filters_toolbar() -> dict:
     }
 
 
-def _rows_to_df(rows: list[dict]) -> pd.DataFrame:
+def _rows_to_df(rows: list[dict], sync_by_action: dict[str, dict] | None = None) -> pd.DataFrame:
     if not rows:
         return pd.DataFrame()
-    today = date.today()
-    closed = (ActionStatus.DONE.value, ActionStatus.CANCELLED.value)
     out = []
     for row in rows:
-        overdue = is_overdue(
-            row.get("due_date"), row["status"], closed_statuses=closed, today=today
-        )
         due_display = _fmt_raw_date(row.get("due_date"))
         dot = _urgency_dot(row.get("due_date"), row["status"])
         due_display = f"{dot} {due_display}" if due_display else dot
@@ -405,6 +451,11 @@ def _rows_to_df(rows: list[dict]) -> pd.DataFrame:
                 "Status": row["status"],
                 "Assignee": row.get("assignee") or "—",
                 "Due": due_display,
+                "Timeline sync": (
+                    sync_by_action.get(row["action_id"], {}).get("label", "Not checked")
+                    if sync_by_action
+                    else "Not checked"
+                ),
                 "Source": (
                     f"compare={row['source_compare_id']}"
                     if row.get("source_compare_id")
@@ -420,7 +471,11 @@ def _rows_to_df(rows: list[dict]) -> pd.DataFrame:
     return pd.DataFrame(out)
 
 
-def _render_detail(project_id: str, rows: list[dict]) -> None:
+def _render_detail(
+    project_id: str,
+    rows: list[dict],
+    sync_by_action: dict[str, dict] | None = None,
+) -> None:
     if not rows:
         return
     _render_panel_title("Action detail", "Selected item, context, and update controls.")
@@ -436,9 +491,14 @@ def _render_detail(project_id: str, rows: list[dict]) -> None:
         key="actions_detail_pick",
     )
     selected = next(r for r in rows if r["action_id"] == selected_id)
+    sync_state = (
+        sync_by_action.get(selected_id)
+        if sync_by_action
+        else _timeline_sync_state(project_id, selected)
+    )
 
     with st.container(border=True):
-        from src.services import links_service, audit_service
+        from src.services import audit_service, links_service
         related = links_service.related_items(project_id, "action", selected_id)
         audit_count = len(audit_service.list_events(project_id, limit=500))
         render_record_health_strip(
@@ -459,6 +519,7 @@ def _render_detail(project_id: str, rows: list[dict]) -> None:
                 selected["priority"],
                 _PRIORITY_KIND.get(selected["priority"], "info"),
             )
+            status_badge(sync_state["label"], sync_state["kind"])
         with col_b:
             st.write(f"**{selected['title']}**")
             if selected.get("description"):
@@ -524,14 +585,20 @@ def _render_detail(project_id: str, rows: list[dict]) -> None:
                         "register_prefill",
                         {"document_id": selected["source_document_id"]},
                     )
-        # Linked Timeline Tasks — show existing links or offer to create one
-        linked_tasks = timeline_service.list_tasks_for_action(
-            project_id, selected["action_id"]
-        )
+        # Linked Timeline Tasks — show existing links or offer to create one.
+        linked_tasks = sync_state["tasks"]
         with st.expander(
-            f"Linked timeline tasks ({len(linked_tasks)})", expanded=bool(linked_tasks)
+            f"Timeline sync: {sync_state['label']} ({len(linked_tasks)} linked)",
+            expanded=bool(linked_tasks) or selected["status"] in _OPEN_ACTION_STATUSES,
         ):
             if linked_tasks:
+                if sync_state["diffs"]:
+                    st.warning(
+                        "The linked timeline task may be out of date. Check: "
+                        + ", ".join(sync_state["diffs"])
+                        + ".",
+                        icon="⚠️",
+                    )
                 for task in linked_tasks:
                     tcol_a, tcol_b = st.columns([3, 1])
                     tcol_a.write(
@@ -550,20 +617,19 @@ def _render_detail(project_id: str, rows: list[dict]) -> None:
                             {"task_id": task["task_id"]},
                         )
             else:
-                st.caption("No timeline tasks linked to this action.")
-                if st.button(
-                    "＋ Create Timeline Task from this action",
-                    key=f"action_create_tl_{selected['action_id']}",
-                ):
-                    navigate_with_prefill(
-                        "Project Timeline",
-                        "timeline_prefill",
-                        {
-                            "source_action_id": selected["action_id"],
-                            "title": selected["title"],
-                            "priority": selected.get("priority", "Medium"),
-                        },
-                    )
+                st.caption("No timeline task is linked to this action yet.")
+                st.markdown("**Preview task to create**")
+                st.write(f"Title: `{selected['title']}`")
+                st.write(f"Trade: `{selected.get('trade') or 'Other'}`")
+                st.write(f"Priority: `{selected.get('priority') or 'Medium'}`")
+                st.write(
+                    "Due/end date: "
+                    f"`{_fmt_raw_date(selected.get('due_date')) or 'Timeline form default'}`"
+                )
+                st.caption(
+                    "Use the existing Create linked timeline task button below "
+                    "when you are ready to send this action to the timeline."
+                )
 
         if st.button("Convert to RFI", key=f"action_to_rfi_{selected['action_id']}"):
             navigate_with_prefill(
@@ -578,11 +644,16 @@ def _render_detail(project_id: str, rows: list[dict]) -> None:
 
         action_id = selected["action_id"]
         st.divider()
-        if st.button("📅 Create timeline task from this action", key=f"action_to_timeline_{action_id}"):
+        if not linked_tasks and st.button(
+            "📅 Create linked timeline task from this action",
+            key=f"action_to_timeline_{action_id}",
+        ):
             navigate_with_prefill("Project Timeline", "timeline_prefill", {
                 "source_action_id": action_id,
                 "title": selected.get("title",""),
                 "priority": selected.get("priority","Medium"),
+                "trade": selected.get("trade") or "Other",
+                "due_date": selected.get("due_date"),
             })
 
         _render_patch_panel(project_id, selected)
@@ -629,11 +700,11 @@ def _render_kanban(rows: list[dict]) -> None:
 def _render_patch_panel(project_id: str, row: dict) -> None:
     action_id = row['action_id']
     from datetime import timedelta
-    
+
     existing_due = _date_from_iso(row.get("due_date"))
     has_due_key = f"actions_patch_has_due_{action_id}"
     due_key = f"actions_patch_due_{action_id}"
-    
+
     if has_due_key not in st.session_state:
         st.session_state[has_due_key] = existing_due is not None
     if due_key not in st.session_state:
@@ -801,7 +872,11 @@ def render() -> None:
         rows = [row for row in rows if not row.get("assignee")]
     if f_orphan:
         rows = [row for row in rows if not row.get("source_compare_id") and not row.get("source_document_id")]
-    _render_summary(rows)
+    sync_by_action = {
+        row["action_id"]: _timeline_sync_state(project_id, row)
+        for row in rows
+    }
+    _render_summary(rows, sync_by_action)
     if not rows:
         st.info(
             "No actions match the current filters. Create one above, or "
@@ -815,7 +890,7 @@ def render() -> None:
         _render_kanban(rows)
         return
 
-    df = _rows_to_df(rows)
+    df = _rows_to_df(rows, sync_by_action)
     table_col, detail_col = st.columns([1.45, 1])
     with table_col:
         with st.container(border=True):
@@ -851,7 +926,7 @@ def render() -> None:
                         {"document_id": action["source_document_id"]},
                     )
     with detail_col:
-        _render_detail(project_id, rows)
+        _render_detail(project_id, rows, sync_by_action)
 
     with st.expander("Export actions as CSV"):
         if st.button("Generate CSV", key="act_csv_btn"):

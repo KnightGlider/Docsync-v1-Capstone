@@ -92,6 +92,7 @@ def _extract_uploaded_text(uploaded_file) -> str:
     if uploaded_file is None:
         return ""
     suffix = Path(uploaded_file.name).suffix.lower()
+    tmp_path = None
     try:
         with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp:
             tmp.write(uploaded_file.read())
@@ -100,10 +101,11 @@ def _extract_uploaded_text(uploaded_file) -> str:
     except Exception:  # noqa: BLE001
         return ""
     finally:
-        try:
-            os.unlink(tmp_path)
-        except Exception:  # noqa: BLE001
-            pass
+        if tmp_path:
+            try:
+                os.unlink(tmp_path)
+            except Exception:  # noqa: BLE001
+                pass
 
 
 def _truncate_for_ai(text: str) -> str:

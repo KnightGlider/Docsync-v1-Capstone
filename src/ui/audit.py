@@ -33,6 +33,12 @@ def _summary_for(event_type: str, payload: dict) -> str:
     """Compact one-line summary so the table doesn't show raw JSON."""
     if not payload:
         return "—"
+    if event_type.endswith("_patch") and (
+        isinstance(payload.get("before"), dict) or isinstance(payload.get("after"), dict)
+    ):
+        return _plain_english_diff_summary(payload)
+    if event_type == EventType.AI_ASSIST.value:
+        return _ai_privacy_label(payload)
     keys_of_interest = (
         "name",                        # project_create
         "filename",                    # document_upload
@@ -92,6 +98,110 @@ def _friendly_summary(event_type: str, payload: dict) -> str:
         except Exception:
             pass
     return event_type.replace("_", " ").title()
+
+
+_FIELD_LABELS = {
+    "ai_priority": "AI suggested priority",
+    "assignee": "Assignee",
+    "description": "Description",
+    "due_date": "Due date",
+    "filename": "Filename",
+    "manual_override": "Manual override",
+    "priority": "Priority",
+    "review_status": "Review status",
+    "status": "Status",
+    "stored_path": "Stored file path",
+    "title": "Title",
+}
+
+_PATH_KEY_RE = re.compile(r"(path|file|folder|directory|uri|url)$", re.IGNORECASE)
+_WINDOWS_ABS_PATH_RE = re.compile(r"^[A-Za-z]:[\\/]")
+_UNIX_ABS_PATH_RE = re.compile(r"^/(?:home|mnt|tmp|Users|var|opt)/")
+
+
+def _friendly_field_name(key: str) -> str:
+    return _FIELD_LABELS.get(key, key.replace("_", " ").title())
+
+
+def _looks_like_local_path(key: str, value: object) -> bool:
+    if not isinstance(value, str) or not value:
+        return False
+    return bool(
+        _PATH_KEY_RE.search(key)
+        or _WINDOWS_ABS_PATH_RE.match(value)
+        or _UNIX_ABS_PATH_RE.match(value)
+    )
+
+
+def _privacy_safe_value(key: str, value: object) -> str:
+    if value in (None, ""):
+        return "blank"
+    if _looks_like_local_path(key, value):
+        filename = str(value).replace("\\", "/").rstrip("/").split("/")[-1]
+        return f"[local path hidden: {filename or 'folder'}]"
+    return _sanitise_payload_display(str(value))
+
+
+def _diff_rows_for_display(before: dict | None, after: dict | None) -> list[dict[str, str]]:
+    all_keys = sorted(set(before or {}) | set(after or {}))
+    return [
+        {
+            "Field": _friendly_field_name(key),
+            "Before": _privacy_safe_value(key, (before or {}).get(key)),
+            "After": _privacy_safe_value(key, (after or {}).get(key)),
+        }
+        for key in all_keys
+        if (before or {}).get(key) != (after or {}).get(key)
+    ]
+
+
+def _plain_english_diff_summary(payload: dict) -> str:
+    before = payload.get("before") if isinstance(payload.get("before"), dict) else {}
+    after = payload.get("after") if isinstance(payload.get("after"), dict) else {}
+    changed = [
+        _friendly_field_name(key)
+        for key in sorted(set(before) | set(after))
+        if before.get(key) != after.get(key)
+    ]
+    if not changed:
+        return "No field changes recorded."
+    if len(changed) == 1:
+        return f"Updated {changed[0]}."
+    return f"Updated {', '.join(changed[:-1])} and {changed[-1]}."
+
+
+def _ai_privacy_label(payload: dict) -> str:
+    task = payload.get("task") or "AI draft"
+    model = payload.get("model") or "model not recorded"
+    return (
+        f"AI draft generated for {task} using {model}. "
+        "Audit stores metadata only, not the prompt or generated answer."
+    )
+
+
+def _ai_privacy_detail(payload: dict) -> str:
+    context_keys = payload.get("context_keys") or []
+    context_counts = payload.get("context_counts") or {}
+    context_count = len(context_keys) or len(context_counts)
+    return (
+        "Privacy: this audit row records the task name, model, and context counts "
+        f"for traceability. It does not store the full prompt, source text, or AI draft. "
+        f"Context groups recorded: {context_count}."
+    )
+
+
+def _rollback_impact_preview(payload: dict) -> list[str]:
+    target_type = payload.get("event_type") or payload.get("target_event_type") or "the selected event"
+    target_id = payload.get("target_audit_id") or payload.get("target_run_id") or payload.get("target_pack_id")
+    lines = [
+        f"Rollback target: {target_type}" + (f" ({target_id})" if target_id else ""),
+        "Expected impact: restores files or records from the latest snapshot captured for that target.",
+        "Safety note: the state before rollback is preserved as another snapshot, so reviewers can trace what changed.",
+    ]
+    snapshot = payload.get("snapshot_path") or payload.get("snapshot_dir")
+    if snapshot:
+        lines.append(f"Snapshot location: {_privacy_safe_value('snapshot_path', snapshot)}")
+    return lines
 
 
 def _sanitise_payload_display(payload_str: str) -> str:
@@ -511,45 +621,45 @@ def render() -> None:
                 return
             summary_str = _friendly_summary(chosen.event_type or "", chosen.payload or {})
             st.markdown(f"**{summary_str}**")
-            with st.expander("Payload", expanded=True):
-                payload = chosen.payload or {}
-                display_payload = _payload_for_display(payload)
-                before = display_payload.get("before") if isinstance(display_payload.get("before"), dict) else None
-                after = display_payload.get("after") if isinstance(display_payload.get("after"), dict) else None
+            payload = chosen.payload or {}
+            display_payload = _payload_for_display(payload)
+            before = display_payload.get("before") if isinstance(display_payload.get("before"), dict) else None
+            after = display_payload.get("after") if isinstance(display_payload.get("after"), dict) else None
 
-                if chosen.event_type == EventType.AI_ASSIST.value:
-                    summary = _ai_context_summary(payload)
-                    if summary:
-                        st.info(summary)
-                    payload_str = json.dumps(display_payload, indent=2, default=str)
-                    st.code(_sanitise_payload_display(payload_str), language="json")
-                elif before is not None or after is not None:
-                    all_keys = sorted(set(before or {}) | set(after or {}))
-                    diff_rows = [
-                        {
-                            "Field": k,
-                            "Before": _sanitise_payload_display(str((before or {}).get(k, "—"))),
-                            "After": _sanitise_payload_display(str((after or {}).get(k, "—"))),
-                        }
-                        for k in all_keys
-                    ]
+            if chosen.event_type == EventType.AI_ASSIST.value:
+                st.info(_ai_privacy_detail(payload))
+                summary = _ai_context_summary(payload)
+                if summary:
+                    st.info(summary)
+            elif before is not None or after is not None:
+                st.caption(_plain_english_diff_summary(display_payload))
+                diff_rows = _diff_rows_for_display(before, after)
+                if diff_rows:
                     st.dataframe(diff_rows, use_container_width=True, hide_index=True)
-                    extra = {k: v for k, v in display_payload.items() if k not in ("before", "after")}
-                    if extra:
-                        with st.expander("Other fields"):
-                            extra_str = json.dumps(extra, indent=2, default=str)
-                            st.code(_sanitise_payload_display(extra_str), language="json")
                 else:
-                    payload_str = json.dumps(display_payload, indent=2, default=str)
-                    st.code(_sanitise_payload_display(payload_str), language="json")
-
-                st.caption(
-                    f"audit_id `{chosen.audit_id}` · "
-                    f"correlation `{chosen.correlation_id or '—'}`"
-                )
-                if chosen.event_type == EventType.ROLLBACK.value:
+                    st.info("This patch event did not record any changed fields.")
+                extra = {k: v for k, v in display_payload.items() if k not in ("before", "after")}
+                if extra:
                     st.caption(
-                        "Rollback events restore the most recent snapshot. "
-                        "The pre-rollback state was preserved as a new snapshot in "
-                        "the same `snapshots/` folder so the operation is reversible."
+                        "Other audit metadata is hidden from the main summary when it is technical. "
+                        "Open the raw JSON below for the complete record."
                     )
+            elif chosen.event_type == EventType.ROLLBACK.value:
+                st.warning("Rollback impact preview")
+                for line in _rollback_impact_preview(display_payload):
+                    st.markdown(f"- {escape(line)}")
+            else:
+                readable = _summary_for(chosen.event_type or "", display_payload)
+                st.caption(readable)
+
+            st.caption(
+                f"audit_id `{chosen.audit_id}` · "
+                f"correlation `{chosen.correlation_id or '—'}`"
+            )
+            with st.expander("Raw JSON payload (complete audit record)", expanded=False):
+                st.caption(
+                    "May include local machine paths or technical identifiers. "
+                    "Collapsed by default for privacy; retained for audit traceability."
+                )
+                payload_str = json.dumps(payload, indent=2, default=str)
+                st.code(payload_str, language="json")

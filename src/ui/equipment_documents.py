@@ -192,6 +192,44 @@ def _render_canonical_panel(project_id: str, canonical_values) -> None:
                 render_last_changed(str(cv.set_at), cv.set_by)
 
 
+def _format_fact_value(fact) -> str:
+    return f"{fact.value} {fact.unit or ''}".strip()
+
+
+def _render_conflict_explanation(project_id: str, tag: str, attr: str) -> None:
+    conflict_facts = register_service.search_equipment_documents(
+        project_id, equipment_tag=tag
+    )
+    relevant_facts = [f for f in conflict_facts if f.attribute == attr]
+    if not relevant_facts:
+        st.caption("No source rows are available for this conflict in the current search.")
+        return
+
+    values = sorted({_format_fact_value(f) for f in relevant_facts})
+    st.markdown("**Why these values disagree**")
+    st.write(
+        f"**{tag}** has {len(values)} different **{attr}** value"
+        f"{'s' if len(values) != 1 else ''} across "
+        f"{len({f.document_id for f in relevant_facts})} document"
+        f"{'s' if len({f.document_id for f in relevant_facts}) != 1 else ''}. "
+        "The app has not chosen a truth value yet; set a canonical value after "
+        "checking the source documents."
+    )
+    st.dataframe(
+        [
+            {
+                "Document": f.filename or f.document_id,
+                "Revision": f.revision or "-",
+                "Value": _format_fact_value(f),
+                "Evidence": f.evidence or "",
+            }
+            for f in relevant_facts
+        ],
+        use_container_width=True,
+        hide_index=True,
+    )
+
+
 def _render_open_conflicts_panel(
     project_id: str,
     open_conflicts,
@@ -268,18 +306,9 @@ def _render_open_conflicts_panel(
 
             st.markdown(f"**{escape(tag)}** · `{escape(attr)}`")
             
-            # EQ-1: Explain conflicts via help expander
-            with st.expander(f"❓ Why is '{attr}' conflicting?", expanded=False):
-                conflict_facts = register_service.search_equipment_documents(project_id, equipment_tag=tag)
-                relevant_facts = [f for f in conflict_facts if f.attribute == attr]
-                st.write(
-                    f"**{tag}** has different **{attr}** values "
-                    f"across {len(relevant_facts)} source documents. "
-                    f"Each document reports a different value. "
-                    f"Set a canonical value below to resolve this conflict."
-                )
-                for f in relevant_facts:
-                    st.write(f"  • **{f.value}** {f.unit or ''} from `{f.filename}` rev {f.revision or '—'}")
+            # EQ-1: Explain conflicts via source document/value panel.
+            with st.expander(f"Why these values disagree: {tag} {attr}", expanded=True):
+                _render_conflict_explanation(project_id, tag, attr)
 
             col_resolve, col_dismiss = st.columns([3, 1])
 
@@ -404,13 +433,14 @@ def _render_open_conflicts_panel(
             # EQ-5: RFI from conflict button
             if st.button(f"📋 Create RFI for this conflict", key=f"rfi_from_conflict_{conflict.conflict_id}"):
                 from src.ui._components import navigate_with_prefill
-                navigate_with_prefill("RFIs", "rfis_prefill", {
-                    "prefill_subject": f"Confirm {conflict.attribute} value for {conflict.equipment_tag}",
-                    "prefill_description": (
-                        f"Conflicting values found for {conflict.equipment_tag} {conflict.attribute} "
-                        f"across documents. Please confirm the correct design value."
+                navigate_with_prefill("RFIs", "rfi_create_prefill", {
+                    "title": f"Confirm {conflict.attribute} value for {conflict.equipment_tag}",
+                    "query_text": (
+                        f"Conflicting values found for {conflict.equipment_tag} "
+                        f"{conflict.attribute} across documents. "
+                        f"Please confirm the correct design value."
                     ),
-                    "prefill_related_equipment_tag": conflict.equipment_tag,
+                    "related_equipment_tag": conflict.equipment_tag,
                 })
 
 
@@ -435,6 +465,53 @@ def _render_raw_conflicts(raw_conflicts: list[dict]) -> None:
         "These values do not corroborate across documents. "
         "Use 'Review conflicts' above to set a canonical (approved) value."
     )
+    st.markdown("**Why these values disagree**")
+    st.dataframe(
+        [
+            {
+                "Equipment": c["equipment_tag"],
+                "Attribute": c["attribute"],
+                "Disagreeing values": " / ".join(c["values"]),
+                "Documents": ", ".join(c["documents"]),
+            }
+            for c in raw_conflicts
+        ],
+        use_container_width=True,
+        hide_index=True,
+    )
+
+
+def _render_canonical_receipt() -> None:
+    saved = st.session_state.pop("canonical_saved", False)
+    if not saved:
+        return
+    st.success(
+        "Canonical value saved. Equipment Document Search will now show this "
+        "approved value beside matching document evidence."
+    )
+    c1, c2 = st.columns(2)
+    if c1.button("Review evidence rows", key="canonical_receipt_review", use_container_width=True):
+        st.rerun()
+    if c2.button("Open Document Register", key="canonical_receipt_register", use_container_width=True):
+        navigate_with_prefill("Document Register", "register_prefill", {})
+
+
+def _render_no_data_guidance(query: str = "") -> None:
+    target = f" for `{query}`" if query else ""
+    st.info(
+        "No indexed equipment evidence matches this search. Upload or re-upload "
+        "text-extractable documents in the Document Register to populate it."
+    )
+    with st.expander(f"Why this can happen{target}", expanded=True):
+        st.markdown("**Why this can happen**")
+        st.markdown(
+            "- The project has no registered files with extractable equipment text yet.\n"
+            "- The file may be scanned/image-only, so there is no text for the indexer to read.\n"
+            "- The tag or equipment type filter may be narrower than the indexed evidence.\n"
+            "- Save reviewed facts in the Document Register after upload; draft AI output alone is not saved."
+        )
+    if st.button("Open Document Register", key="eqdoc_empty_open_register"):
+        navigate_with_prefill("Document Register", "register_prefill", {})
 
 
 def _render_set_canonical_form(project_id: str, facts) -> None:
@@ -521,12 +598,10 @@ def _render_document_groups(
     sort_by: str = "Tag",
     conflict_count_map: Mapping[str, int] | None = None,
     layout: str = "Table",
+    query: str = "",
 ) -> None:
     if not facts:
-        st.info(
-            "No indexed equipment evidence matches this search. Upload or re-upload "
-            "text-extractable documents in the Document Register to populate it."
-        )
+        _render_no_data_guidance(query)
         return
 
     # Group: tag → document_id → [facts]
@@ -542,6 +617,12 @@ def _render_document_groups(
 
     if not by_tag:
         st.info("No equipment matches the selected level filter.")
+        with st.expander("Why this can happen", expanded=True):
+            st.write(
+                "The evidence exists, but none of the indexed tags are assigned "
+                "to the selected level or zone. Clear the level filter to see all "
+                "saved evidence."
+            )
         return
 
     st.markdown('<div class="ds-equip-results">', unsafe_allow_html=True)
@@ -787,6 +868,7 @@ def render() -> None:
     col_tag, col_type, col_level = st.columns([2, 1, 1])
     with col_tag:
         prefill = st.session_state.pop("eqdoc_prefill", None) or {}
+        open_360_tag = prefill.get("open_360")
         query = equipment_tag_picker(
             project_id,
             key="eqdoc_tag_filter",
@@ -794,6 +876,12 @@ def render() -> None:
             value=prefill.get("equipment_tag", ""),
             allow_freetype=True,
         )
+        if open_360_tag and not query:
+            query = open_360_tag
+            st.info(
+                f"Equipment 360 was requested for `{open_360_tag}`. "
+                "No drawer opens until saved evidence exists for that tag."
+            )
     equipment_type = col_type.selectbox(
         "Equipment type",
         _EQUIPMENT_TYPE_OPTIONS,
@@ -867,14 +955,9 @@ def render() -> None:
     _render_canonical_panel(project_id, display_canonical)
     _render_open_conflicts_panel(project_id, open_conflicts, facts)
     _render_raw_conflicts(raw_conflicts)
+    _render_canonical_receipt()
     
-    col_form, col_badge = st.columns([5, 1])
-    with col_form:
-        _render_set_canonical_form(project_id, facts)
-    with col_badge:
-        if st.session_state.pop("canonical_saved", False):
-            from src.ui._components import render_save_status_badge
-            render_save_status_badge(True)
+    _render_set_canonical_form(project_id, facts)
             
     _render_document_groups(
         project_id,
@@ -885,4 +968,5 @@ def render() -> None:
         sort_by=sort_by,
         conflict_count_map=conflict_count_map,
         layout=layout,
+        query=query or "",
     )

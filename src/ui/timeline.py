@@ -15,18 +15,17 @@ from __future__ import annotations
 import json
 import tempfile
 import zipfile
-from datetime import UTC, date, datetime, timedelta
+from datetime import date, timedelta
 from html import escape
 from pathlib import Path
-from typing import Any
 from xml.etree import ElementTree
 
 import pandas as pd
-import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
 
 from src import config
+from src.domain.enums import TextDiffStatus
 from src.domain.errors import AppError
 from src.domain.models import (
     TimelineCreate,
@@ -35,14 +34,13 @@ from src.domain.models import (
 )
 from src.infrastructure import pdf_tools
 from src.infrastructure.fmt import fmt_date_au, is_overdue
-from src.domain.enums import TextDiffStatus
 from src.services import action_service, ai_workflow_service, timeline_service
 from src.services.ai_workflow_service import (
     parse_timeline_import,
     parse_timeline_risk_analysis,
     parse_timeline_smart_checklist,
 )
-from src.ui._components import empty_state, render_back_breadcrumb, status_badge
+from src.ui._components import empty_state, render_back_breadcrumb
 
 # ─── Constants ───────────────────────────────────────────────────────────────
 
@@ -134,6 +132,44 @@ def _fmt_date(iso: str | None) -> str:
         return fmt_date_au(date.fromisoformat(iso))
     except (ValueError, TypeError):
         return iso or "—"
+
+
+def _detect_action_task_drift(action: dict, task: dict) -> list[str]:
+    diffs: list[str] = []
+    if (action.get("title") or "").strip() != (task.get("title") or "").strip():
+        diffs.append("title")
+    action_due = (action.get("due_date") or "")[:10]
+    task_end = (task.get("end_date") or "")[:10]
+    if action_due and task_end and action_due != task_end:
+        diffs.append("due date")
+    if (action.get("priority") or "Medium") != (task.get("priority") or "Medium"):
+        diffs.append("priority")
+    action_trade = action.get("trade") or "Other"
+    task_trade = task.get("trade") or "Other"
+    if action_trade != task_trade:
+        diffs.append("trade")
+    return diffs
+
+
+def _classify_action_sync(project_id: str, actions: list[dict]) -> dict[str, list[dict]]:
+    classified: dict[str, list[dict]] = {
+        "not_on_timeline": [],
+        "synced": [],
+        "out_of_date": [],
+    }
+    for action in actions:
+        linked = timeline_service.list_tasks_for_action(project_id, action["action_id"])
+        enriched = {**action, "_timeline_tasks": linked}
+        if not linked:
+            classified["not_on_timeline"].append(enriched)
+            continue
+        diffs = sorted({d for task in linked for d in _detect_action_task_drift(action, task)})
+        enriched["_timeline_diffs"] = diffs
+        if diffs:
+            classified["out_of_date"].append(enriched)
+        else:
+            classified["synced"].append(enriched)
+    return classified
 
 
 # ─── Timeline management sidebar panel ───────────────────────────────────────
@@ -712,14 +748,27 @@ def _render_task_form(
                 index=(
                     (["(none)"] + _TRADES).index(edit_task["trade"])
                     if is_edit and edit_task.get("trade") in _TRADES
-                    else 0
+                    else (
+                        (["(none)"] + _TRADES).index(_action_prefill.get("trade"))
+                        if _action_prefill.get("trade") in _TRADES
+                        else 0
+                    )
                 ),
             )
         with row2_c3:
+            priority_default = _action_prefill.get("priority", "High")
             priority = st.selectbox(
                 "Priority",
                 _PRIORITIES,
-                index=_PRIORITIES.index(edit_task["priority"]) if is_edit else 2,
+                index=(
+                    _PRIORITIES.index(edit_task["priority"])
+                    if is_edit
+                    else (
+                        _PRIORITIES.index(priority_default)
+                        if priority_default in _PRIORITIES
+                        else 2
+                    )
+                ),
             )
 
         row3_c1, row3_c2 = st.columns(2)
@@ -729,6 +778,15 @@ def _render_task_form(
                 if is_edit
                 else date.today()
             )
+            if not is_edit and _action_prefill.get("due_date"):
+                try:
+                    default_start = max(
+                        date.today(),
+                        date.fromisoformat(_action_prefill["due_date"][:10])
+                        - timedelta(days=7),
+                    )
+                except (TypeError, ValueError):
+                    default_start = date.today()
             start_date = st.date_input("Start date*", value=default_start)
         with row3_c2:
             default_end = (
@@ -736,6 +794,11 @@ def _render_task_form(
                 if is_edit
                 else date.today() + timedelta(days=7)
             )
+            if not is_edit and _action_prefill.get("due_date"):
+                try:
+                    default_end = date.fromisoformat(_action_prefill["due_date"][:10])
+                except (TypeError, ValueError):
+                    default_end = date.today() + timedelta(days=7)
             end_date = st.date_input("End date*", value=default_end)
 
         row4_c1, row4_c2 = st.columns([2, 1])
@@ -1126,8 +1189,6 @@ def _render_task_card(
     priority = task["priority"]
     task_type = task["task_type"]
     icon = _TYPE_ICON.get(task_type, "🔧")
-    dur = _days_between(task["start_date"], task["end_date"])
-    dur_text = f"{dur} day{'s' if dur != 1 else ''}"
 
     checklist_items = timeline_service.list_checklist(project_id, task_id)
     chk_pct = _progress_pct(checklist_items)
@@ -1137,17 +1198,7 @@ def _render_task_card(
         else ""
     )
 
-    status_col = _STATUS_COLOUR.get(status, "#9CA3AF")
     priority_col = _PRIORITY_COLOUR.get(priority, "#9CA3AF")
-
-    header = (
-        f"{icon} **{escape(task['title'])}** "
-        f"<span style='color:{status_col};font-weight:600;font-size:0.8rem'>[{escape(status)}]</span>"
-        f"<span style='color:{priority_col};font-size:0.75rem;margin-left:6px'>{escape(priority)}</span>"
-        f"<span style='color:#888;font-size:0.75rem;margin-left:6px'>"
-        f"📅 {_fmt_date(task['start_date'])} → {_fmt_date(task['end_date'])} "
-        f"({dur_text}){chk_text}</span>"
-    )
 
     # Auto-expand this card if it was targeted by a deep-link from Action Register
     _target_task = st.session_state.get("_timeline_task_select")
@@ -1578,7 +1629,6 @@ def _render_import_preview(project_id: str, parsed: dict) -> None:
         "#E74C3C", "#3498DB", "#2ECC71", "#F39C12", "#9B59B6", "#1ABC9C",
     ]
     for tl_idx, tl in enumerate(timelines):
-        colour = _COLOUR_SWATCHES[tl_idx % len(_COLOUR_SWATCHES)]
         tasks = tl.get("tasks") or []
         with st.expander(
             f"**{tl['name']}** — {len(tasks)} task{'s' if len(tasks) != 1 else ''}",
@@ -1838,63 +1888,97 @@ def render() -> None:
         return
 
     # ── Sync buttons ──────────────────────────────────────────────────────────
-    # Count unsynced action items to surface the badge before the expanders
+    # Count action items with no linked timeline task before the expanders.
     try:
         _open_actions = [
             a for a in action_service.list(project_id)
             if a.get("status") not in ("Done", "Cancelled")
         ]
-        _tl_tasks = timeline_service.list_tasks(project_id)
-        _tl_titles = {t["title"].strip().lower() for t in _tl_tasks}
-        _unsynced = [a for a in _open_actions if (a.get("title") or "").strip().lower() not in _tl_titles]
+        _action_sync = _classify_action_sync(project_id, _open_actions)
+        _unsynced = _action_sync["not_on_timeline"]
         _unsynced_n = len(_unsynced)
+        _drift_n = len(_action_sync["out_of_date"])
     except Exception:  # noqa: BLE001
+        _action_sync = {"not_on_timeline": [], "synced": [], "out_of_date": []}
         _unsynced_n = 0
+        _drift_n = 0
 
     sync_col1, sync_col2 = st.columns(2)
 
     with sync_col1:
         _ar_label = (
-            f"📋 Action Register sync  🔴 {_unsynced_n} unsynced"
+            f"📋 Action Register sync  🔴 {_unsynced_n} not on timeline"
             if _unsynced_n > 0
-            else "📋 Action Register sync  ✅ Up to date"
+            else (
+                f"📋 Action Register sync  ⚠ {_drift_n} out of date"
+                if _drift_n
+                else "📋 Action Register sync  ✅ Up to date"
+            )
         )
-        with st.expander(_ar_label, expanded=_unsynced_n > 0):
+        with st.expander(_ar_label, expanded=_unsynced_n > 0 or _drift_n > 0):
             if _unsynced_n > 0:
                 st.warning(
                     f"**{_unsynced_n} open action item(s)** in the Action Register "
-                    "have no matching task on any timeline. Click below to sync them."
+                    "have no linked task on any timeline. Review them below before creating tasks."
+                )
+            if _drift_n > 0:
+                st.warning(
+                    f"**{_drift_n} linked action task(s)** look out of date. "
+                    "Open the linked task before changing programme dates.",
+                    icon="⚠️",
                 )
             else:
                 st.caption(
-                    "All open Action Register items already have a matching timeline task."
+                    "Linked Action Register tasks are up to date."
                 )
-            st.caption(
-                "Mirror all open Action Register items onto the timeline as tasks "
-                "under an **Action Register** timeline. Already-present titles are skipped. "
-                "No AI — purely deterministic."
-            )
-            if st.button(
-                "Sync Action Register → Timeline",
-                type="primary",
-                key="ar_sync_btn",
-                use_container_width=True,
-            ):
-                result = timeline_service.sync_action_items_to_timeline(
-                    project_id, actor=config.settings.default_actor
-                )
-                if result["tasks_created"]:
-                    st.success(
-                        f"✅ {result['tasks_created']} task(s) added"
-                        + (" (new **Action Register** timeline created)" if result["timeline_created"] else "")
-                        + f". {result['already_present']} skipped."
+            if _unsynced:
+                st.markdown("**Preview: open actions that can become timeline tasks**")
+                preview_rows = [
+                    {
+                        "Action": action["title"],
+                        "Trade": action.get("trade") or "Other",
+                        "Priority": action.get("priority") or "Medium",
+                        "Due": _fmt_date(action.get("due_date")),
+                    }
+                    for action in _unsynced
+                ]
+                st.dataframe(pd.DataFrame(preview_rows), hide_index=True, use_container_width=True)
+                for action in _unsynced[:5]:
+                    c_action, c_sync = st.columns([3, 1])
+                    c_action.caption(
+                        f"`{action['action_id']}` · {action.get('assignee') or 'Unassigned'}"
                     )
-                    st.rerun()
-                else:
-                    st.info(
-                        f"All {result['already_present']} open action item(s) already "
-                        "have a matching task — nothing new to add."
+                    if c_sync.button(
+                        "Create task",
+                        key=f"tl_sync_one_action_{action['action_id']}",
+                        use_container_width=True,
+                    ):
+                        st.session_state["show_add_task"] = True
+                        st.session_state["_timeline_new_task_prefill"] = {
+                            "source_action_id": action["action_id"],
+                            "title": action["title"],
+                            "priority": action.get("priority", "Medium"),
+                            "trade": action.get("trade") or "Other",
+                            "due_date": action.get("due_date"),
+                        }
+                        st.rerun()
+                if len(_unsynced) > 5:
+                    st.caption(f"{len(_unsynced) - 5} more action(s) hidden; use Action Register filters to sync them individually.")
+            if _action_sync["out_of_date"]:
+                st.markdown("**Linked actions needing review**")
+                for action in _action_sync["out_of_date"]:
+                    task = action["_timeline_tasks"][0]
+                    c_note, c_jump = st.columns([3, 1])
+                    c_note.caption(
+                        f"{action['title']} · check {', '.join(action.get('_timeline_diffs') or [])}"
                     )
+                    if c_jump.button(
+                        "Open task",
+                        key=f"tl_open_drift_task_{task['task_id']}",
+                        use_container_width=True,
+                    ):
+                        st.session_state["_timeline_task_select"] = task["task_id"]
+                        st.rerun()
 
     with sync_col2:
         with st.expander("🔴 Defects sync", expanded=False):

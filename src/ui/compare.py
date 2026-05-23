@@ -563,7 +563,7 @@ def _render_equipment_review(
         """,
         unsafe_allow_html=True,
     )
-    ignored_changes = st.session_state.get("compare_ignored_changes", {})
+    ignored_changes = st.session_state.get(f"compare_ignored_changes_{project_id}", {})
 
     rendered_rows = []
     for row in rows:
@@ -611,10 +611,13 @@ def _render_equipment_review(
         unsafe_allow_html=True,
     )
 
-    if st.button("📥 Save extracted values for review", key="compare_save_eq_review"):
-        from src.ui._components import navigate_with_prefill
-        st.info("Extracted values are temporary. To permanently store them, upload the documents in Document Register and review the extracted facts.")
-        navigate_with_prefill("Equipment Document Search", "eqdoc_prefill", {})
+    _render_equipment_save_state(
+        project_id=project_id,
+        compare_id=compare_id,
+        rows=rows,
+        right_doc_id=right_doc_id,
+        right_label=right_label,
+    )
 
     # Render Ignore/Restore buttons for rows showing a change
     change_rows = [r for r in rows if r.get("status_class") in {"changed", "needs-review"}]
@@ -625,7 +628,7 @@ def _render_equipment_review(
             tag = row.get("equipment_tag")
             if not tag:
                 continue
-            is_ignored = f"{tag}_airflow" in st.session_state.get("compare_ignored_changes", {})
+            is_ignored = f"{tag}_airflow" in st.session_state.get(f"compare_ignored_changes_{project_id}", {})
             with ignore_cols[idx % len(ignore_cols)]:
                 if is_ignored:
                     if st.button(
@@ -633,9 +636,9 @@ def _render_equipment_review(
                         key=f"compare_restore_{tag}_airflow",
                         use_container_width=True,
                     ):
-                        ignored = st.session_state.get("compare_ignored_changes", {})
+                        ignored = st.session_state.get(f"compare_ignored_changes_{project_id}", {})
                         ignored.pop(f"{tag}_airflow", None)
-                        st.session_state["compare_ignored_changes"] = ignored
+                        st.session_state[f"compare_ignored_changes_{project_id}"] = ignored
                         st.rerun()
                 else:
                     from datetime import datetime
@@ -645,9 +648,9 @@ def _render_equipment_review(
                         help="Mark this change as reviewed and intentional",
                         use_container_width=True,
                     ):
-                        ignored = st.session_state.get("compare_ignored_changes", {})
+                        ignored = st.session_state.get(f"compare_ignored_changes_{project_id}", {})
                         ignored[f"{tag}_airflow"] = {"note": "", "at": datetime.now().isoformat()}
-                        st.session_state["compare_ignored_changes"] = ignored
+                        st.session_state[f"compare_ignored_changes_{project_id}"] = ignored
                         st.rerun()
     jump_cols = st.columns(min(len(rows), 4))
     for idx, row in enumerate(rows):
@@ -671,6 +674,7 @@ def _render_equipment_review(
         if r.get("status_class") in {"changed", "needs-review"}
     ]
     if action_rows:
+        st.markdown("**Review handoff buttons**")
         action_cols = st.columns(min(len(action_rows), 4))
         for idx, row in enumerate(action_rows):
             tag = row.get("equipment_tag", "")
@@ -678,7 +682,7 @@ def _render_equipment_review(
             right_val = row.get("right_airflow", "")
             status_label = row.get("status_label", "")
             if action_cols[idx % len(action_cols)].button(
-                f"{tag} Action",
+                f"Create Action",
                 key=f"cmp_eq_action_{compare_id}_{idx}_{tag}",
                 help=f"Create an action item from this equipment change ({status_label})",
                 use_container_width=True,
@@ -693,6 +697,24 @@ def _render_equipment_review(
                             f"Left: {left_val} → Right: {right_val}. Review required."
                         ),
                         "source_compare_id": compare_id,
+                    },
+                )
+            if action_cols[idx % len(action_cols)].button(
+                "Create RFI",
+                key=f"cmp_eq_rfi_{compare_id}_{idx}_{tag}",
+                help=f"Ask the design team to confirm this equipment value ({status_label})",
+                use_container_width=True,
+            ):
+                navigate_with_prefill(
+                    "RFIs",
+                    "rfi_create_prefill",
+                    {
+                        "title": f"Confirm airflow change: {tag}",
+                        "query_text": (
+                            f"Revision Compare {compare_id} found different airflow values for {tag}. "
+                            f"Left: {left_val}. Right: {right_val}. Please confirm the correct project value."
+                        ),
+                        "related_equipment_tag": tag,
                     },
                 )
 
@@ -898,6 +920,71 @@ def _render_uncertain_equipment_checklist(
                 st.rerun()
             else:
                 st.warning("No ticked rows had a non-empty 'True right value' to save.")
+
+
+def _render_equipment_save_state(
+    *,
+    project_id: str,
+    compare_id: str,
+    rows: list[dict[str, str]],
+    right_doc_id: str | None,
+    right_label: str,
+) -> None:
+    tracked_rows = [
+        row
+        for row in rows
+        if row.get("status_class") in {"changed", "needs-review", "missing"}
+        and row.get("right_airflow") not in {"", "TBD"}
+    ]
+    if not tracked_rows:
+        return
+
+    existing_keys: set[tuple[str, str]] = set()
+    if right_doc_id:
+        try:
+            existing_keys = {
+                (fact.equipment_tag, fact.attribute)
+                for fact in register_service.list_equipment_facts_for_document(
+                    project_id, right_doc_id
+                )
+            }
+        except AppError:
+            existing_keys = set()
+
+    st.markdown("**Equipment Search save state**")
+    st.caption(
+        "Compare rows are review evidence until you save them. Saving writes "
+        "to Equipment Document Search; setting canonical records the approved "
+        "project value. AI impact notes remain draft-only."
+    )
+    st.markdown(
+        "Use the dedicated controls below this summary to save extracted airflow "
+        "to Equipment Document Search, set canonical values, create RFIs, or "
+        "create Actions."
+    )
+    for idx, row in enumerate(tracked_rows):
+        tag = row["equipment_tag"]
+        saved = (tag, "airflow") in existing_keys
+        state = (
+            "Saved to Equipment Document Search"
+            if saved
+            else "Not saved to Equipment Document Search yet"
+        )
+        with st.container(border=True):
+            st.markdown(f"**{tag}** · {state}")
+            st.caption(
+                f"Right revision value: {row['right_airflow']} · Status: {row['status_label']}"
+            )
+            if st.button(
+                "Open Search",
+                key=f"cmp_open_search_state_{compare_id}_{idx}_{tag}",
+                use_container_width=True,
+            ):
+                navigate_with_prefill(
+                    "Equipment Document Search",
+                    "eqdoc_prefill",
+                    {"equipment_tag": tag},
+                )
 
 
 def _merge_compare_facts_to_document(

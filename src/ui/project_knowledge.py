@@ -699,14 +699,14 @@ def _render_sync_review(
         # Build final mark_done list from edited table
         approved_done: list[str] = []
         if mark_done_ids:
-            for row in edited_done:
+            for _, row in edited_done.iterrows():
                 if row.get("Approve") and row.get("Task ID"):
                     approved_done.append(str(row["Task ID"]))
 
         # Build final new_tasks list from edited table
         approved_new: list[dict[str, Any]] = []
         if new_tasks:
-            for row in edited_new:
+            for _, row in edited_new.iterrows():
                 if not row.get("Approve"):
                     continue
                 title = str(row.get("Title") or "").strip()

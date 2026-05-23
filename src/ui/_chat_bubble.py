@@ -14,8 +14,12 @@ from src.ui._ai import _cached_ai_status
 
 log = get_logger(__name__)
 
-_SESSION_KEY = "bubble_history"  # list of {"role": "user"|"ai", "text": str}
 _MAX_HISTORY = 6  # keep last 3 Q&A pairs in sidebar (UI space constraint)
+
+
+def _history_key(project_id: str) -> str:
+    """Return a project-scoped session state key for chat history."""
+    return f"bubble_history_{project_id}"
 
 
 def _build_page_context() -> str:
@@ -57,7 +61,7 @@ def render_chat_bubble(project_id: str | None) -> None:
         page_context = _build_page_context()
         st.caption(f"Context: {page_context}")
 
-        history: list[dict] = st.session_state.get(_SESSION_KEY, [])
+        history: list[dict] = st.session_state.get(_history_key(project_id), [])
 
         # Show recent history (capped)
         for entry in history[-_MAX_HISTORY:]:
@@ -75,7 +79,7 @@ def render_chat_bubble(project_id: str | None) -> None:
         if submitted and question.strip():
             # Append user message
             history.append({"role": "user", "text": question.strip()})
-            st.session_state[_SESSION_KEY] = history
+            st.session_state[_history_key(project_id)] = history
 
             with st.spinner("Thinking…"):
                 try:
@@ -92,9 +96,9 @@ def render_chat_bubble(project_id: str | None) -> None:
 
             history.append({"role": "ai", "text": answer_text})
             # Trim to max history
-            st.session_state[_SESSION_KEY] = history[-_MAX_HISTORY:]
+            st.session_state[_history_key(project_id)] = history[-_MAX_HISTORY:]
             st.rerun()
 
         if history and st.sidebar.button("Clear chat", key="bubble_clear", use_container_width=False):
-            st.session_state[_SESSION_KEY] = []
+            st.session_state[_history_key(project_id)] = []
             st.rerun()

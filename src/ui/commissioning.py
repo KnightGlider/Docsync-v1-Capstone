@@ -25,7 +25,6 @@ import streamlit as st
 
 from src import config
 from src.domain.errors import AppError
-from src.ui._components import empty_state, status_badge
 from src.domain.models import (
     CommissioningPackRequest,
     DocumentFilters,
@@ -49,6 +48,7 @@ from src.services import (
     register_service,
 )
 from src.ui import _ai
+from src.ui._components import empty_state, navigate_with_prefill, status_badge
 from src.ui._drawers import show_tag_360
 
 _TEMPLATE_DIR = Path(config.settings.data_dir) / "templates" / "commissioning"
@@ -112,15 +112,23 @@ def _render_overview_tab(project_id: str) -> None:
                     "📋 Duplicate",
                     key=f"dup_sess_{s.get('session_id', '')}",
                     use_container_width=True,
-                    help="Copy this session for similar equipment",
+                    help="Copy this session, including answers and reusable uploads, for similar equipment.",
                 ):
                     new_name = f"{s.get('area_or_system', 'Session')} (copy)"
-                    comm_session_service.create_session(
+                    new_sid = comm_session_service.create_session(
                         project_id=project_id,
                         template_id=s.get("template_id", ""),
                         area_or_system=new_name,
+                        technician=s.get("technician") or "",
+                        actor=config.settings.default_actor,
                     )
-                    st.success(f"Created duplicate session: {new_name}")
+                    copied_results, copied_uploads = _copy_session_payload(
+                        s.get("session_id", ""), new_sid
+                    )
+                    st.success(
+                        f"Created duplicate session: {new_name}. "
+                        f"Copied {copied_results} answer(s) and {copied_uploads} upload(s)."
+                    )
                     st.rerun()
 
 
@@ -151,6 +159,58 @@ def _result_badge(result_type: str | None) -> str:
         style, label = _RESULT_BADGE[result_type]
         return f"<span class='ds-badge' style='{style}'>{label}</span>"
     return "<span class='ds-badge' style='background:#FFF1D2;color:#90610C'>⏳ Pending</span>"
+
+
+def _copy_session_payload(source_session_id: str, target_session_id: str) -> tuple[int, int]:
+    """Copy answers and session uploads between sessions with the same template."""
+    source = comm_session_service.get_session(source_session_id)
+    copied_results = 0
+    copied_uploads = 0
+    for item in source.get("items", []):
+        if item.get("result_type") or item.get("measured_value") or item.get("comment"):
+            comm_session_service.save_result(
+                session_id=target_session_id,
+                item_id=item["item_id"],
+                result_type=item.get("result_type"),
+                measured_value=item.get("measured_value"),
+                comment=item.get("comment"),
+            )
+            copied_results += 1
+    for upload in source.get("uploads", []):
+        path = Path(upload.get("stored_path", ""))
+        if not path.exists():
+            continue
+        comm_session_service.upload_attachment(
+            session_id=target_session_id,
+            filename=upload.get("filename") or path.name,
+            file_bytes=path.read_bytes(),
+            label=upload.get("label") or "",
+            category=upload.get("category") or "other",
+            item_id=upload.get("item_id"),
+            actor=config.settings.default_actor,
+        )
+        copied_uploads += 1
+    return copied_results, copied_uploads
+
+
+def _checkpoint_item_options(sess: dict) -> dict[str, str]:
+    return {
+        item["item_id"]: f"{item['label']} ({_CAT_LABEL.get(item.get('category', ''), item.get('category', ''))})"
+        for item in sess.get("items", [])
+    }
+
+
+def _failed_checkpoint_text(sess: dict, item: dict) -> str:
+    bits = [
+        f"Commissioning failed checkpoint: {item.get('label', '')}.",
+        f"Session: {sess.get('area_or_system', '')}.",
+        f"Template: {sess.get('template_name', '')}.",
+    ]
+    if item.get("measured_value"):
+        bits.append(f"Measured value: {item['measured_value']}.")
+    if item.get("comment"):
+        bits.append(f"Comment: {item['comment']}.")
+    return " ".join(bits)
 
 
 # ============================================================= page header ===
@@ -247,13 +307,17 @@ def _render_ai_generator_tab(project_id: str) -> None:
     citc_res = st.session_state.get(f"ai_citc_result_{project_id}")
     if citc_res:
         st.success("CITC Sheets generated successfully.")
-        st.download_button(
-            label="⬇ Download CITC Sheets (.docx)",
-            data=open(citc_res["docx_path"], "rb").read(),
-            file_name=f"{project_id}_citc.docx",
-            mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-            key="dl_citc_ai"
-        )
+        _citc_docx_path = citc_res["docx_path"]
+        if Path(_citc_docx_path).exists():
+            st.download_button(
+                label="⬇ Download CITC Sheets (.docx)",
+                data=Path(_citc_docx_path).read_bytes(),
+                file_name=f"{project_id}_citc.docx",
+                mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                key="dl_citc_ai"
+            )
+        else:
+            st.error("Generated file not found — please regenerate.")
 
         st.markdown("#### Coverage Summary")
         df_cov = pd.DataFrame([
@@ -293,13 +357,17 @@ def _render_ai_generator_tab(project_id: str) -> None:
     itp_res = st.session_state.get(f"ai_itp_result_{project_id}")
     if itp_res:
         st.success("ITP generated successfully.")
-        st.download_button(
-            label="⬇ Download ITP (.docx)",
-            data=open(itp_res["docx_path"], "rb").read(),
-            file_name=f"{project_id}_itp.docx",
-            mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-            key="dl_itp_ai"
-        )
+        _itp_docx_path = itp_res["docx_path"]
+        if Path(_itp_docx_path).exists():
+            st.download_button(
+                label="⬇ Download ITP (.docx)",
+                data=Path(_itp_docx_path).read_bytes(),
+                file_name=f"{project_id}_itp.docx",
+                mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                key="dl_itp_ai"
+            )
+        else:
+            st.error("Generated file not found — please regenerate.")
 
         # Stub for Codex
         _ai.render_ai_draft(
@@ -625,9 +693,9 @@ def _render_fill_tab(project_id: str) -> None:
     if sel_sid:
         active_session = next((s for s in sessions if s["session_id"] == sel_sid), None)
         if active_session and st.button(
-            "Duplicate selected session",
+            "Duplicate selected session with answers",
             key=f"dup_fill_sess_{sel_sid}",
-            help="Creates a new draft session from the same template for similar equipment.",
+            help="Creates a new draft session from the same template and copies saved answers/uploads for similar equipment.",
         ):
             try:
                 new_sid = comm_session_service.create_session(
@@ -637,11 +705,15 @@ def _render_fill_tab(project_id: str) -> None:
                     technician=active_session.get("technician") or "",
                     actor=config.settings.default_actor,
                 )
+                copied_results, copied_uploads = _copy_session_payload(sel_sid, new_sid)
             except AppError as e:
                 st.error(e.message)
             else:
                 st.session_state["comm_active_session"] = new_sid
-                st.success(f"Duplicate session created (`{new_sid}`).")
+                st.success(
+                    f"Duplicate session created (`{new_sid}`). "
+                    f"Copied {copied_results} answer(s) and {copied_uploads} upload(s)."
+                )
                 st.rerun()
         _render_fill_session(sel_sid)
 
@@ -855,6 +927,39 @@ def _render_fill_session(session_id: str) -> None:
                 ):
                     show_tag_360(sess["project_id"], _item_eq_tag.upper())
 
+            if item.get("result_type") == "Fail":
+                st.warning("Failed checkpoint: create a follow-up record if this needs tracking.")
+                action_col, defect_col = st.columns(2)
+                fail_text = _failed_checkpoint_text(sess, item)
+                if action_col.button(
+                    "Create action from failure",
+                    key=f"fail_action_{iid}",
+                    use_container_width=True,
+                ):
+                    navigate_with_prefill(
+                        "Action Register",
+                        "actions_prefill",
+                        {
+                            "title": f"Resolve commissioning failure: {item.get('label', '')}",
+                            "description": fail_text,
+                            "trade": "Commissioning",
+                            "priority": "High",
+                        },
+                    )
+                if defect_col.button(
+                    "Log defect from failure",
+                    key=f"fail_defect_{iid}",
+                    use_container_width=True,
+                ):
+                    navigate_with_prefill(
+                        "Defects",
+                        "defect_create_prefill",
+                        {
+                            "title": fail_text,
+                            "equipment_tag": sess.get("area_or_system", ""),
+                        },
+                    )
+
 
 # ============================================================= TAB 3: Attachments
 
@@ -888,6 +993,7 @@ def _render_attachments_tab(project_id: str) -> None:
         return
 
     uploads = sess.get("uploads", [])
+    item_options = _checkpoint_item_options(sess)
 
     # ---- Upload form ----
     st.markdown("#### Upload supporting document")
@@ -896,9 +1002,16 @@ def _render_attachments_tab(project_id: str) -> None:
         type=["pdf", "docx", "doc", "xlsx", "xls", "png", "jpg", "jpeg", "csv", "txt"],
         key=f"att_upload_{sel_sid}",
     )
-    c1, c2 = st.columns(2)
+    c1, c2, c3 = st.columns([1.4, 1, 1.3])
     up_label = c1.text_input("Label (e.g. Calibration cert — AHU fan pitot)", key=f"att_label_{sel_sid}")
     up_cat = c2.selectbox("Category", UPLOAD_CATEGORIES, key=f"att_cat_{sel_sid}")
+    up_item = c3.selectbox(
+        "Checklist item (optional)",
+        options=[""] + list(item_options.keys()),
+        format_func=lambda k: "Whole session / reusable evidence" if not k else item_options[k],
+        key=f"att_item_{sel_sid}",
+        help="Link evidence to a specific required checkpoint so export preflight can show what is still missing.",
+    )
     if up_file and st.button("Attach document", type="primary", key=f"att_btn_{sel_sid}"):
         try:
             uid = comm_session_service.upload_attachment(
@@ -907,6 +1020,8 @@ def _render_attachments_tab(project_id: str) -> None:
                 file_bytes=up_file.read(),
                 label=up_label,
                 category=up_cat,
+                item_id=up_item or None,
+                actor=config.settings.default_actor,
             )
             st.success(f"Attached `{up_file.name}` (id: `{uid}`).")
             st.rerun()
@@ -934,6 +1049,12 @@ def _render_attachments_tab(project_id: str) -> None:
                 format_func=lambda k: cert_labels[k],
                 key=f"att_lib_sel_{sel_sid}",
             )
+            cert_item = st.selectbox(
+                "Link cert to checklist item (optional)",
+                options=[""] + list(item_options.keys()),
+                format_func=lambda k: "Whole session / reusable evidence" if not k else item_options[k],
+                key=f"att_lib_item_{sel_sid}",
+            )
             if st.button("Link this cert", key=f"att_lib_link_{sel_sid}", type="primary"):
                 cert_rec = equipment_attachment_service.get(sel_cert_id)
                 if cert_rec:
@@ -946,6 +1067,8 @@ def _render_attachments_tab(project_id: str) -> None:
                                 file_bytes=cert_bytes,
                                 label=cert_rec["instrument_name"],
                                 category="certificates",
+                                item_id=cert_item or None,
+                                actor=config.settings.default_actor,
                             )
                             st.success(f"Linked **{cert_rec['instrument_name']}** (upload id: `{uid}`).")
                             st.rerun()
@@ -971,6 +1094,10 @@ def _render_attachments_tab(project_id: str) -> None:
                     f"📄 **{escape(upl['filename'])}** &nbsp; {label_html} {cat_html}",
                     unsafe_allow_html=True,
                 )
+                if upl.get("item_id") in item_options:
+                    st.caption(f"Linked checkpoint: {item_options[upl['item_id']]}")
+                else:
+                    st.caption("Reusable session-level evidence.")
                 path = Path(upl["stored_path"])
                 exists = path.exists()
                 st.caption(f"{'✅ File on disk' if exists else '⚠️ File missing on disk'} &nbsp;·&nbsp; {upl.get('created_at', '')[:10]}")
@@ -1067,6 +1194,8 @@ def _render_export_tab(project_id: str) -> None:
     if pend_c:
         st.info(f"ℹ️ {pend_c} checkpoint(s) still pending.")
 
+    area_slug = sess.get("area_or_system", "session").replace(" ", "_").replace("/", "-")[:30]
+
     # Export preflight: flag unanswered required checkpoints (visibility nudge only)
     unanswered_required = [
         i for i in items
@@ -1081,6 +1210,57 @@ def _render_export_tab(project_id: str) -> None:
             for i in unanswered_required:
                 st.caption(f"• {i.get('label', '?')} [{i.get('category', '?')}]")
 
+    item_options = _checkpoint_item_options(sess)
+    attachments_by_item: dict[str, list[dict]] = {}
+    session_level_uploads: list[dict] = []
+    missing_required_attachments: list[dict] = []
+    for upload in uploads:
+        item_id = upload.get("item_id")
+        if item_id:
+            attachments_by_item.setdefault(item_id, []).append(upload)
+        else:
+            session_level_uploads.append(upload)
+    for item in items:
+        if item.get("required") and item["item_id"] not in attachments_by_item:
+            missing_required_attachments.append(item)
+
+    if missing_required_attachments:
+        st.warning(
+            f"⚠️ **{len(missing_required_attachments)} required checkpoint(s) have no linked evidence.** "
+            "Attach files in the Attachments tab and choose the matching checklist item."
+        )
+        with st.expander("Show required items missing linked evidence"):
+            for item in missing_required_attachments:
+                st.caption(
+                    f"• {item.get('label', '?')} [{_CAT_LABEL.get(item.get('category', ''), item.get('category', '?'))}]"
+                )
+
+    st.markdown("#### Export manifest preview")
+    manifest_rows = [
+        {
+            "Pack path": f"ITP_{area_slug}.docx",
+            "Source": "Generated checklist",
+            "Linked checkpoint": "All checklist results",
+            "Status": "Will generate",
+        }
+    ]
+    for upload in uploads:
+        path = Path(upload.get("stored_path", ""))
+        linked_item = item_options.get(upload.get("item_id", ""), "Whole session / reusable evidence")
+        manifest_rows.append(
+            {
+                "Pack path": f"attachments/{upload.get('filename', '')}",
+                "Source": upload.get("category") or "other",
+                "Linked checkpoint": linked_item,
+                "Status": "Ready" if path.exists() else "Missing file on disk",
+            }
+        )
+    st.dataframe(pd.DataFrame(manifest_rows), use_container_width=True, hide_index=True)
+    if session_level_uploads:
+        st.caption(
+            f"{len(session_level_uploads)} upload(s) are reusable session-level evidence rather than tied to one checkpoint."
+        )
+
     col_docx, col_zip = st.columns(2)
 
     with col_docx:
@@ -1089,7 +1269,6 @@ def _render_export_tab(project_id: str) -> None:
             "Download the completed ITP / commissioning checklist as a Word document. "
             "Includes all checkpoint results, measured values, and an attachments index."
         )
-        area_slug = sess.get("area_or_system", "session").replace(" ", "_").replace("/", "-")[:30]
         if st.button("Generate DOCX", key=f"gen_docx_{sel_sid}", type="primary"):
             with st.spinner("Generating checklist document…"):
                 docx_bytes = comm_session_service.export_docx(sel_sid)

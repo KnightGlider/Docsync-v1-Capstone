@@ -225,7 +225,9 @@ def patch_many(
         return 0
     with get_conn() as conn:
         conn.execute(
-            rfis.update().where(rfis.c.rfi_id.in_(rfi_ids)).values(**fields)
+            rfis.update()
+            .where(rfis.c.rfi_id.in_(rfi_ids), rfis.c.project_id == project_id)
+            .values(**fields)
         )
         audit_service.record(
             event_type="rfi_patch_many",

@@ -468,9 +468,9 @@ def export_status_docx(project_id: str, actor: str = "system") -> Path:
         hdr_cells[2].text = "Detected"
         for conflict in conflicts[:5]:
             row_cells = table.add_row().cells
-            row_cells[0].text = str(conflict.get("equipment_tag") or "-")
-            row_cells[1].text = str(conflict.get("attribute_name") or "-")
-            detected = conflict.get("detected_at") or "-"
+            row_cells[0].text = str(conflict.equipment_tag or "-")
+            row_cells[1].text = str(conflict.attribute or "-")
+            detected = conflict.detected_at or "-"
             row_cells[2].text = str(detected)[:10]
     else:
         doc.add_paragraph("No open equipment conflicts.")

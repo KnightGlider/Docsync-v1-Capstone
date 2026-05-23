@@ -51,6 +51,9 @@ def apply_migrations(engine: Engine | None = None) -> None:
     _ensure_comm_itp_tables(engine)
     _ensure_equipment_attachments_table(engine)
     _ensure_comm_uploads_item_id(engine)
+    _ensure_action_items(engine)
+    _ensure_equipment_conflict_records(engine)
+    _ensure_equipment_canonical_values(engine)
     _ensure_timeline_tasks_source_action_id(engine)
     _ensure_review_queue_dismissals(engine)
     _ensure_performance_indexes(engine)
@@ -322,6 +325,75 @@ def _ensure_review_queue_dismissals(engine: Engine) -> None:
                 "ON review_queue_dismissals(project_id)"
             )
         )
+
+
+def _ensure_action_items(engine: Engine) -> None:
+    """Create action_items table if it does not exist (idempotent)."""
+    if "action_items" in inspect(engine).get_table_names():
+        return
+    with engine.begin() as conn:
+        conn.execute(text(
+            "CREATE TABLE IF NOT EXISTS action_items ("
+            "action_id TEXT PRIMARY KEY, "
+            "project_id TEXT NOT NULL REFERENCES projects(project_id) ON DELETE CASCADE, "
+            "source_compare_id TEXT REFERENCES compare_runs(compare_id), "
+            "source_document_id TEXT REFERENCES documents(document_id), "
+            "title TEXT NOT NULL, description TEXT, trade TEXT, "
+            "priority TEXT NOT NULL, status TEXT NOT NULL, "
+            "assignee TEXT, due_date TEXT, notes TEXT, "
+            "created_at TEXT NOT NULL, updated_at TEXT NOT NULL, "
+            "CHECK (priority IN ('Low','Medium','High','Critical')), "
+            "CHECK (status IN ('Open','In Progress','Done','Cancelled')))"
+        ))
+        conn.execute(text(
+            "CREATE INDEX IF NOT EXISTS ix_action_items_project_status "
+            "ON action_items (project_id, status)"
+        ))
+
+
+def _ensure_equipment_conflict_records(engine: Engine) -> None:
+    """Create equipment_conflict_records table if it does not exist (idempotent)."""
+    if "equipment_conflict_records" in inspect(engine).get_table_names():
+        return
+    with engine.begin() as conn:
+        conn.execute(text(
+            "CREATE TABLE IF NOT EXISTS equipment_conflict_records ("
+            "conflict_id TEXT PRIMARY KEY, "
+            "project_id TEXT NOT NULL REFERENCES projects(project_id) ON DELETE CASCADE, "
+            "equipment_tag TEXT NOT NULL, "
+            "attribute TEXT NOT NULL, "
+            "detected_at TEXT NOT NULL, "
+            "status TEXT NOT NULL DEFAULT 'open', "
+            "resolved_at TEXT, resolved_by TEXT, resolution_note TEXT, "
+            "CHECK (status IN ('open','resolved','dismissed')))"
+        ))
+        conn.execute(text(
+            "CREATE INDEX IF NOT EXISTS ix_equipment_conflict_project_tag "
+            "ON equipment_conflict_records (project_id, equipment_tag)"
+        ))
+
+
+def _ensure_equipment_canonical_values(engine: Engine) -> None:
+    """Create equipment_canonical_values table if it does not exist (idempotent)."""
+    if "equipment_canonical_values" in inspect(engine).get_table_names():
+        return
+    with engine.begin() as conn:
+        conn.execute(text(
+            "CREATE TABLE IF NOT EXISTS equipment_canonical_values ("
+            "canonical_id TEXT PRIMARY KEY, "
+            "project_id TEXT NOT NULL REFERENCES projects(project_id) ON DELETE CASCADE, "
+            "equipment_tag TEXT NOT NULL, "
+            "attribute TEXT NOT NULL, "
+            "value TEXT NOT NULL, unit TEXT, "
+            "source_fact_id TEXT REFERENCES equipment_document_facts(fact_id) ON DELETE SET NULL, "
+            "source_note TEXT, set_by TEXT NOT NULL, set_at TEXT NOT NULL, "
+            "conflict_id TEXT REFERENCES equipment_conflict_records(conflict_id) ON DELETE SET NULL, "
+            "UNIQUE (project_id, equipment_tag, attribute))"
+        ))
+        conn.execute(text(
+            "CREATE INDEX IF NOT EXISTS ix_equipment_canonical_project_tag "
+            "ON equipment_canonical_values (project_id, equipment_tag)"
+        ))
 
 
 def _ensure_timeline_tasks_source_action_id(engine: Engine) -> None:

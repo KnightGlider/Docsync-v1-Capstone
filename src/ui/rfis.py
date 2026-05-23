@@ -485,7 +485,7 @@ def _render_detail(project_id: str, rows: list[dict], key: str) -> None:
             "▶ In Progress", key=f"rfi_chip_ip_{_rfi_id}", use_container_width=True
         ):
             try:
-                rfi_service.patch_rfi(
+                rfi_service.patch(
                     project_id, _rfi_id,
                     RfiPatch(status="In Progress"),
                     actor=config.settings.default_actor,
@@ -497,7 +497,7 @@ def _render_detail(project_id: str, rows: list[dict], key: str) -> None:
             "✅ Answered", key=f"rfi_chip_ans_{_rfi_id}", use_container_width=True
         ):
             try:
-                rfi_service.patch_rfi(
+                rfi_service.patch(
                     project_id, _rfi_id,
                     RfiPatch(status="Answered"),
                     actor=config.settings.default_actor,
@@ -509,7 +509,7 @@ def _render_detail(project_id: str, rows: list[dict], key: str) -> None:
             "🔒 Close", key=f"rfi_chip_close_{_rfi_id}", use_container_width=True
         ):
             try:
-                rfi_service.patch_rfi(
+                rfi_service.patch(
                     project_id, _rfi_id,
                     RfiPatch(
                         status="Closed",

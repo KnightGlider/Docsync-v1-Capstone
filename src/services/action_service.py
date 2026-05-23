@@ -342,7 +342,7 @@ def patch_many(
     with get_conn() as conn:
         conn.execute(
             action_items.update()
-            .where(action_items.c.action_id.in_(action_ids))
+            .where(action_items.c.action_id.in_(action_ids), action_items.c.project_id == project_id)
             .values(**fields)
         )
         audit_service.record(

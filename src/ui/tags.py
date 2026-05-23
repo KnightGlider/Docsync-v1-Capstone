@@ -332,10 +332,21 @@ def _step_one_registered_documents(project_id: str) -> None:
         source: len(_tags_for_registered_docs(facts, doc_ids))
         for source, doc_ids in selected.items()
     }
+    diagnostics = _registered_source_diagnostics(facts, selected)
     col_1, col_2, col_3 = st.columns(3)
-    col_1.metric("Source A tags", counts["a"])
-    col_2.metric("Source B tags", counts["b"])
-    col_3.metric("Source C tags", counts["c"])
+    for col, key, label in (
+        (col_1, "a", "Source A tags"),
+        (col_2, "b", "Source B tags"),
+        (col_3, "c", "Source C tags"),
+    ):
+        diag = diagnostics[key]
+        col.metric(label, counts[key], help=diag["mode_label"])
+        col.caption(f"{diag['fact_count']} reviewed fact row(s) · {diag['mode_label']}")
+        if diag["empty_documents"]:
+            col.warning(
+                f"{len(diag['empty_documents'])} selected document(s) have no reviewed facts.",
+                icon="⚠️",
+            )
     ready = all(counts.values())
     if not ready:
         st.warning(
@@ -492,6 +503,41 @@ def _tags_for_registered_docs(facts, document_ids: list[str]) -> list[str]:
     return sorted(tags)
 
 
+def _registered_source_diagnostics(facts, selected: dict[str, list[str]]) -> dict[str, dict]:
+    """Summarise reviewed fact coverage for selected registered-document sources."""
+    fact_count_by_doc: dict[str, int] = defaultdict(int)
+    tags_by_source: dict[str, set[str]] = defaultdict(set)
+    facts_by_source: dict[str, int] = defaultdict(int)
+
+    for fact in facts:
+        fact_count_by_doc[fact.document_id] += 1
+
+    for source, doc_ids in selected.items():
+        selected_docs = set(doc_ids)
+        for fact in facts:
+            if fact.document_id not in selected_docs:
+                continue
+            facts_by_source[source] += 1
+            if fact.equipment_tag:
+                tags_by_source[source].add(fact.equipment_tag)
+
+    diagnostics: dict[str, dict] = {}
+    for source in ("a", "b", "c"):
+        doc_ids = selected.get(source, [])
+        fact_count = facts_by_source[source]
+        diagnostics[source] = {
+            "fact_count": fact_count,
+            "tag_count": len(tags_by_source[source]),
+            "empty_documents": [
+                doc_id for doc_id in doc_ids if fact_count_by_doc.get(doc_id, 0) == 0
+            ],
+            "mode_label": (
+                "Using saved reviewed facts" if fact_count else "No reviewed facts"
+            ),
+        }
+    return diagnostics
+
+
 def _write_registered_tag_source(
     project_id: str,
     source_label: str,
@@ -572,6 +618,8 @@ def _render_value_comparison(project_id: str, selected: dict) -> None:
 
     # Include ALL facts for selected documents (including "mentioned")
     sel_facts = [f for f in all_facts if f.document_id in doc_to_source]
+    diagnostics = _registered_source_diagnostics(all_facts, selected)
+    _render_registered_source_diagnostics(diagnostics)
 
     focus_tag = equipment_tag_picker(
         project_id,
@@ -609,33 +657,6 @@ def _render_value_comparison(project_id: str, selected: dict) -> None:
                 matrix[fact.equipment_tag][fact.attribute][src] = val
                 confidence_matrix[fact.equipment_tag][fact.attribute][src] = float(fact.confidence or 0)
 
-    def _row_status(tag: str, attr: str, vals: dict[str, str]) -> tuple[str, str]:
-        """Return (css_class, label)."""
-        if attr == "_present":
-            present_count = sum(1 for v in vals.values() if v)
-            if present_count >= 3:
-                return "match", "All 3 sources"
-            if present_count == 2:
-                return "partial-match", "2/3 sources"
-            return "unverified", "1 source only"
-        canon = canonical_lookup.get((tag, attr))
-        present = {k: v for k, v in vals.items() if v}
-        if not present:
-            return "missing", "Missing"
-        if canon:
-            unique = set(present.values())
-            if len(unique) == 1:
-                return "match", "Match"
-            return "resolved", "Resolved"
-        if len(present) == 1:
-            return "unverified", "Unverified"
-        unique = set(present.values())
-        if len(unique) == 1:
-            if len(present) == 3:
-                return "match", "Match"
-            return "partial-match", "Partial match"
-        return "mismatch", "Mismatch"
-
     # Count for headline
     mismatch_count = 0
     resolved_count = 0
@@ -645,7 +666,7 @@ def _render_value_comparison(project_id: str, selected: dict) -> None:
             if attr == "_present":
                 continue
             total_rows += 1
-            sk, _ = _row_status(tag, attr, src_vals)
+            sk, _ = _registered_row_status(tag, attr, src_vals, canonical_lookup)
             if sk == "mismatch":
                 mismatch_count += 1
             elif sk == "resolved":
@@ -676,7 +697,9 @@ def _render_value_comparison(project_id: str, selected: dict) -> None:
     for tag in sorted(matrix):
         for attr in sorted(matrix[tag]):
             src_vals = matrix[tag][attr]
-            status_key, status_label = _row_status(tag, attr, src_vals)
+            status_key, status_label = _registered_row_status(
+                tag, attr, src_vals, canonical_lookup
+            )
             canon = canonical_lookup.get((tag, attr))
             canon_val = f"{canon.value} {canon.unit or ''}".strip() if canon else ""
 
@@ -711,10 +734,10 @@ def _render_value_comparison(project_id: str, selected: dict) -> None:
     # Color legend
     st.markdown(
         "<div style='display:flex;gap:12px;margin-bottom:8px;font-size:0.82em'>"
-        "<span style='color:#10B981'>● Match</span>"
-        "<span style='color:#3B82F6'>● Partial match (2/3)</span>"
-        "<span style='color:#F59E0B'>● Unverified / Mismatch</span>"
-        "<span style='color:#EF4444'>● Missing</span>"
+        "<span style='color:#10B981'>● Full match</span>"
+        "<span style='color:#3B82F6'>● Partial 2/3</span>"
+        "<span style='color:#F59E0B'>● Conflict</span>"
+        "<span style='color:#EF4444'>● Missing / no reviewed facts</span>"
         "</div>",
         unsafe_allow_html=True,
     )
@@ -827,7 +850,11 @@ def _render_value_comparison(project_id: str, selected: dict) -> None:
         for attr, src_vals in sorted(matrix[tag].items())
         if attr != "_present"
     ]
-    mismatch_pairs = [(t, a, sv) for t, a, sv in pair_options if _row_status(t, a, sv)[0] == "mismatch"]
+    mismatch_pairs = [
+        (t, a, sv)
+        for t, a, sv in pair_options
+        if _registered_row_status(t, a, sv, canonical_lookup)[0] == "mismatch"
+    ]
 
     if mismatch_pairs:
         with st.expander("✏️  Set canonical value for a mismatched row"):
@@ -867,44 +894,51 @@ def _render_value_comparison(project_id: str, selected: dict) -> None:
                     st.rerun()
 
 
-def _render_tag_coverage_table(suggestions: list, raw: dict) -> None:
-    """CSV-upload fallback: shows which tags exist in each source (no values)."""
-    summary = raw["summary"]
-    st.caption(
-        f"A={summary['source_a_count']}  "
-        f"B={summary['source_b_count']}  "
-        f"C={summary['source_c_count']}  "
-        f"Missing={summary['missing_count']}  "
-        f"Duplicates={summary['duplicate_count']}  "
-        f"Suggestions={summary['suggested_mapping_count']}  "
-        "· Tags from uploaded files only — use registered documents for value corroboration."
-    )
+def _render_registered_source_diagnostics(diagnostics: dict[str, dict]) -> None:
+    """Show source health for registered-document mode."""
+    cols = st.columns(3)
+    labels = {"a": "Drawing (A)", "b": "Schedule (B)", "c": "Schematic (C)"}
+    for col, source in zip(cols, ("a", "b", "c"), strict=True):
+        diag = diagnostics[source]
+        col.metric(labels[source], diag["tag_count"])
+        col.caption(f"{diag['fact_count']} reviewed fact row(s) · {diag['mode_label']}")
+        if diag["empty_documents"]:
+            col.warning(
+                f"{len(diag['empty_documents'])} selected document(s) have no reviewed facts.",
+                icon="⚠️",
+            )
 
-    # Flag tags appearing in multiple sources so reviewers know matches aren't
-    # implicit deduplication (test report O-01).
-    multi_source_count = sum(
-        1 for s in suggestions
-        if sum(1 for v in (s.get("sources_present") or {}).values() if v) >= 2
-    )
-    if multi_source_count > 0:
-        st.info(
-            f"📑 {multi_source_count} tag(s) appear in 2+ sources. They are treated "
-            "as matched when values agree across sources — review for duplication "
-            "if your sources should be mutually exclusive."
-        )
 
-    _render_summary_stats(summary)
-    approved_state = st.session_state.setdefault("tag_approved_ids", {})
+def _registered_row_status(
+    tag: str,
+    attr: str,
+    vals: dict[str, str],
+    canonical_lookup: dict,
+) -> tuple[str, str]:
+    """Return (css_class, label) using reviewer-facing trust language."""
+    present = {k: v for k, v in vals.items() if v}
+    present_count = len(present)
+    if not present:
+        return "missing", "No reviewed facts"
+    if attr == "_present":
+        if present_count >= 3:
+            return "match", "Full match"
+        if present_count == 2:
+            return "partial-match", "Partial 2/3"
+        return "missing", "Missing"
 
-    col_sel, col_clear = st.columns([1, 1])
-    if col_sel.button("Select all", key="tag_select_all"):
-        for s in suggestions:
-            approved_state[s["mapping_id"]] = True
-        st.rerun()
-    if col_clear.button("Clear all", key="tag_clear_all"):
-        for s in suggestions:
-            approved_state[s["mapping_id"]] = False
-        st.rerun()
+    canon = canonical_lookup.get((tag, attr))
+    unique = set(present.values())
+    if canon and len(unique) > 1:
+        return "resolved", "Resolved by canonical"
+    if len(unique) > 1:
+        return "mismatch", "Conflict"
+    if present_count >= 3:
+        return "match", "Full match"
+    if present_count == 2:
+        return "partial-match", "Partial 2/3"
+    return "missing", "Missing"
+
 
 def _match_chip(tag_entry: dict) -> str:
     """Return a coloured chip label based on match quality."""
@@ -912,13 +946,12 @@ def _match_chip(tag_entry: dict) -> str:
     sources_matched = sum(1 for v in sources.values() if v)
     total_sources = len(sources) if sources else 3
     if sources_matched == total_sources:
-        return "✅ Full match"
-    elif sources_matched >= 2:
-        return f"🟡 Partial {sources_matched}/{total_sources} match"
-    elif sources_matched == 1:
-        return "🟠 Single source"
-    else:
-        return "🔴 No match"
+        return "Full match"
+    if sources_matched >= 2:
+        return f"Partial {sources_matched}/{total_sources}"
+    if sources_matched == 1:
+        return "Missing"
+    return "No reviewed facts"
 
 
 def _render_tag_coverage_table(suggestions: list, raw: dict) -> None:
@@ -1073,22 +1106,45 @@ def _step_three_approve(project_id: str) -> None:
         unsafe_allow_html=True,
     )
 
-    st.write("**Verify mappings to approve:**")
-    selected_for_approval = []
-    for i, s in enumerate(suggestions):
+    st.write("**Review mappings to approve:**")
+    approval_rows = []
+    for s in suggestions:
         from_tag = s.get("from") or s.get("from_tag")
         to_tag = s.get("to") or s.get("to_tag")
         mapping_id = s.get("mapping_id")
-        checked = st.checkbox(
-            f"{from_tag} → {to_tag} ({s.get('rule_applied', 'Match')})",
-            value=approved_state.get(mapping_id, True),
-            key=f"approve_tag_{i}_{mapping_id}"
+        approval_rows.append(
+            {
+                "Approve": approved_state.get(mapping_id, True),
+                "From tag": from_tag,
+                "Approved tag": to_tag,
+                "Status": _match_chip(s),
+                "Rule": s.get("rule_applied", "Match"),
+                "Confidence": f"{float(s.get('confidence') or 0):.0%}",
+                "_id": mapping_id,
+            }
         )
-        if checked:
+
+    edited_approvals = st.data_editor(
+        approval_rows,
+        use_container_width=True,
+        hide_index=True,
+        num_rows="fixed",
+        key="tag_approval_editor",
+        disabled=["From tag", "Approved tag", "Status", "Rule", "Confidence", "_id"],
+        column_config={
+            "_id": None,
+            "Approve": st.column_config.CheckboxColumn(
+                "Approve",
+                help="Untick rows you do not want to include in the exported map.",
+            ),
+        },
+    )
+    selected_for_approval = []
+    for row in edited_approvals:
+        mapping_id = row["_id"]
+        approved_state[mapping_id] = bool(row["Approve"])
+        if row["Approve"]:
             selected_for_approval.append(mapping_id)
-            approved_state[mapping_id] = True
-        else:
-            approved_state[mapping_id] = False
 
     st.divider()
 
@@ -1189,9 +1245,10 @@ def _step_four_rollback(project_id: str) -> None:
         return
     run_id = raw["run_id"]
     snap_root = output_dir("tags", run_id) / "snapshots"
-    has_snapshot = snap_root.exists() and any(
-        p.is_dir() for p in snap_root.iterdir()
-    )
+    try:
+        has_snapshot = snap_root.exists() and any(p.is_dir() for p in snap_root.iterdir())
+    except OSError:
+        has_snapshot = False
     if not has_snapshot:
         return
 
@@ -1322,7 +1379,10 @@ def _has_snapshot(project_id: str) -> bool:
     if not raw or not raw.get("run_id"):
         return False
     snap_root = output_dir("tags", raw["run_id"]) / "snapshots"
-    return snap_root.exists() and any(p.is_dir() for p in snap_root.iterdir())
+    try:
+        return snap_root.exists() and any(p.is_dir() for p in snap_root.iterdir())
+    except OSError:
+        return False
 
 
 def _render_review_panels(project_id: str, raw: dict) -> None:

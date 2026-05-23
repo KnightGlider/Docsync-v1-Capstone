@@ -59,7 +59,7 @@ def load_settings() -> Settings:
         ),
         local_ai_model=os.getenv("LOCAL_AI_MODEL", "gemma4:e4b"),
         local_ai_timeout_seconds=float(
-            os.getenv("LOCAL_AI_TIMEOUT_SECONDS", "45")
+            os.getenv("LOCAL_AI_TIMEOUT_SECONDS") or "45"
         ),
         ai_backend=os.getenv("AI_BACKEND", "ollama"),
         anthropic_api_key=os.getenv("ANTHROPIC_API_KEY", ""),

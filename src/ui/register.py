@@ -1576,6 +1576,7 @@ def _render_equipment_in_file(project_id: str, doc) -> None:
                         "evidence": row.get("Evidence"),
                     }
                     for row in _edited_rows
+                    if row.get("Keep", True)
                 ]
             try:
                 register_service.save_equipment_facts_for_document(
