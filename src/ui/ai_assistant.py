@@ -16,6 +16,20 @@ from src.services import ai_workflow_service
 from src.ui import _ai
 from src.ui._components import navigate_with_prefill, status_badge
 
+# Ollama models the user can pick from a dropdown — add more as needed
+_KNOWN_MODELS = [
+    "gemma3:1b",
+    "gemma3:4b",
+    "gemma3:12b",
+    "gemma3:27b",
+    "gemma4:e4b",
+    "llama3.2:3b",
+    "llama3.2:1b",
+    "mistral:7b",
+    "phi3:mini",
+    "Custom…",
+]
+
 
 def _require_project() -> str | None:
     pid = st.session_state.get("sel_project_id")
@@ -135,6 +149,53 @@ def _section(title: str, data: dict) -> None:
         st.code(json.dumps(data, indent=2, default=str), language="json")
 
 
+def _render_model_selector() -> None:
+    """In-app AI model switcher — persists across restarts via user_settings.json."""
+    current = config.settings.local_ai_model
+    with st.expander(f"⚙️ AI model settings — current: **{current}**", expanded=False):
+        st.caption(
+            "Choose the Ollama model DocSync HVAC sends prompts to. "
+            "Your choice is saved and will be remembered next time you open the app."
+        )
+
+        # Work out which selectbox entry to pre-select
+        default_idx = _KNOWN_MODELS.index(current) if current in _KNOWN_MODELS else len(_KNOWN_MODELS) - 1
+        selected = st.selectbox(
+            "Model",
+            options=_KNOWN_MODELS,
+            index=default_idx,
+            key="ai_model_select",
+            help="Pick a model you've already pulled with `ollama pull <model>`.",
+        )
+
+        custom_model = ""
+        if selected == "Custom…":
+            custom_model = st.text_input(
+                "Custom model name",
+                value=current if current not in _KNOWN_MODELS else "",
+                placeholder="e.g. llama3.1:8b",
+                key="ai_model_custom",
+            )
+
+        new_model = custom_model.strip() if selected == "Custom…" else selected
+
+        col_save, col_info = st.columns([1, 3])
+        if col_save.button("Save model", key="ai_model_save", type="primary", disabled=not new_model):
+            config.save_user_pref("LOCAL_AI_MODEL", new_model)
+            st.success(f"Model set to **{new_model}**. All AI features will now use this model.")
+            st.rerun()
+
+        col_info.markdown(
+            "| VRAM | Recommended model |\n"
+            "|------|-------------------|\n"
+            "| 14+ GB | `gemma3:27b` |\n"
+            "| 10–13 GB | `gemma3:12b` |\n"
+            "| 5–9 GB | `gemma3:4b` |\n"
+            "| < 5 GB | `gemma3:1b` |",
+        )
+        st.caption("Run `ollama list` in a terminal to see models you have downloaded.")
+
+
 def _render_backend_badge() -> None:
     backend = config.settings.ai_backend
     if backend == "anthropic":
@@ -170,6 +231,7 @@ def render() -> None:
         return
 
     _render_backend_badge()
+    _render_model_selector()
     st.markdown("")
 
     # Prompt history — recent questions sent to Project Knowledge Chat

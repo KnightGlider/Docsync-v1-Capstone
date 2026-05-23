@@ -83,6 +83,10 @@ def main() -> None:
     )
     init_db()
     apply_migrations()
+    # Load persisted user preferences (e.g. AI model choice) once per session
+    if not st.session_state.get("_user_prefs_loaded"):
+        config.apply_user_prefs()
+        st.session_state["_user_prefs_loaded"] = True
 
     render_theme()
     inject_compact_css()

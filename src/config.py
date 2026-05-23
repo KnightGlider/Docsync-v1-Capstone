@@ -70,3 +70,54 @@ def load_settings() -> Settings:
 
 
 settings = load_settings()
+
+
+# ── User-preference persistence ───────────────────────────────────────────────
+
+def _prefs_path(data_dir: "Path | str | None" = None) -> Path:
+    d = Path(data_dir) if data_dir else settings.data_dir
+    return d / "user_settings.json"
+
+
+def load_user_prefs(data_dir: "Path | str | None" = None) -> dict:
+    """Return the persisted user preferences dict, or {} if not yet saved."""
+    import json as _json
+    p = _prefs_path(data_dir)
+    try:
+        return _json.loads(p.read_text()) if p.exists() else {}
+    except Exception:
+        return {}
+
+
+def save_user_pref(key: str, value: str, data_dir: "Path | str | None" = None) -> None:
+    """Persist a single preference key=value and reload the global settings."""
+    import json as _json
+    global settings
+    p = _prefs_path(data_dir)
+    try:
+        prefs: dict = _json.loads(p.read_text()) if p.exists() else {}
+    except Exception:
+        prefs = {}
+    prefs[key] = value
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(_json.dumps(prefs, indent=2))
+    # Apply to os.environ so load_settings() picks it up
+    os.environ[key] = value
+    settings = load_settings()
+
+
+def apply_user_prefs(data_dir: "Path | str | None" = None) -> None:
+    """Load persisted prefs and apply to os.environ + reload settings.
+
+    Call once at app startup so model choices survive restarts without
+    requiring the user to set environment variables manually.
+    """
+    global settings
+    prefs = load_user_prefs(data_dir)
+    changed = False
+    for key, value in prefs.items():
+        if os.environ.get(key) != str(value):
+            os.environ[key] = str(value)
+            changed = True
+    if changed:
+        settings = load_settings()
