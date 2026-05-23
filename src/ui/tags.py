@@ -305,6 +305,28 @@ def _step_one_registered_documents(project_id: str) -> None:
         key="tag_registered_threshold",
     )
 
+    # AI extraction toggle
+    _ai_available_tags = False
+    try:
+        from src.services import local_ai_service as _lai
+        _ai_available_tags = _lai.is_available()
+    except Exception:
+        pass
+
+    use_ai = False
+    if _ai_available_tags:
+        use_ai = st.checkbox(
+            "🤖 Use AI extraction to augment facts",
+            value=True,
+            key="tag_use_ai_extract",
+            help=(
+                "When enabled, AI will scan each selected document's raw text for "
+                "additional equipment facts before running reconciliation."
+            ),
+        )
+    else:
+        st.caption("AI extraction unavailable — using saved facts only.")
+
     selected = {"a": source_a, "b": source_b, "c": source_c}
     counts = {
         source: len(_tags_for_registered_docs(facts, doc_ids))
@@ -330,6 +352,66 @@ def _step_one_registered_documents(project_id: str) -> None:
             path_a = _write_registered_tag_source(project_id, "drawing", facts, source_a)
             path_b = _write_registered_tag_source(project_id, "schedule", facts, source_b)
             path_c = _write_registered_tag_source(project_id, "schematic", facts, source_c)
+
+            if use_ai:
+                import sqlalchemy as _sa
+                from src.persistence.db import get_conn as _gc
+                from src.persistence.schema import staged_uploads
+                from src.services import ai_workflow_service as _aiwf
+                from src.services import register_service as _rs
+                all_selected_ids = source_a + source_b + source_c
+                ai_known_tags = list({f.equipment_tag for f in facts})
+                for _doc_id in all_selected_ids:
+                    with _gc() as _conn:
+                        _staged = _conn.execute(
+                            _sa.select(staged_uploads.c.extracted_text).where(
+                                staged_uploads.c.document_id == _doc_id
+                            )
+                        ).fetchone()
+                    _doc_text = (_staged["extracted_text"] if _staged else "") or ""
+                    if not _doc_text.strip():
+                        continue
+                    try:
+                        _ai_result = _aiwf.equipment_fact_extract(
+                            project_id,
+                            {"document_text": _doc_text[:40_000], "known_tags": ai_known_tags},
+                            actor=config.settings.default_actor,
+                        )
+                        _ai_rows = _aiwf.parse_equipment_facts_extract(_ai_result.content)
+                        if _ai_rows:
+                            _existing_keys = {
+                                (f.equipment_tag, f.attribute)
+                                for f in facts
+                                if f.document_id == _doc_id
+                            }
+                            _new_rows = [
+                                {
+                                    "equipment_tag": r["tag"],
+                                    "attribute": r["attribute"],
+                                    "value": r["value"],
+                                    "unit": r.get("unit"),
+                                    "source": "ai_reviewed",
+                                    "confidence": {"high": 0.9, "medium": 0.7}.get(
+                                        r.get("confidence", ""), 0.5
+                                    ),
+                                }
+                                for r in _ai_rows
+                                if r.get("confidence") in ("high", "medium")
+                                and (r["tag"], r["attribute"]) not in _existing_keys
+                            ]
+                            if _new_rows:
+                                try:
+                                    _rs.save_equipment_facts_for_document(
+                                        project_id,
+                                        _doc_id,
+                                        _new_rows,
+                                        actor=config.settings.default_actor,
+                                    )
+                                except Exception:
+                                    pass  # never block reconciliation
+                    except Exception:
+                        pass  # AI unavailable — proceed with existing facts
+
             result = tag_service.reconcile(
                 project_id,
                 TagReconcileRequest(
