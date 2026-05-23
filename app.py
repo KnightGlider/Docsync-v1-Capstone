@@ -11,6 +11,7 @@ import pathlib
 
 import streamlit as st
 
+from src import config
 from src.infrastructure.logging_utils import get_logger
 from src.persistence.db import init_db
 from src.persistence.migrations import apply_migrations
