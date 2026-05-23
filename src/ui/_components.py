@@ -97,6 +97,14 @@ def render_theme() -> None:
             border-bottom: 1px solid rgba(44, 100, 180, 0.18);
         }
 
+        /* ── Hide Streamlit branding for packaged app ──────────────────────
+           Remove the Streamlit hamburger/logo and Deploy button so the app
+           looks standalone rather than like a dev tool.                    */
+        #MainMenu                       { display: none !important; }
+        [data-testid="stDeployButton"]  { display: none !important; }
+        [data-testid="stToolbar"]       { display: none !important; }
+        /* Keep the header bar itself for our own nav styling */
+
         .block-container {
             max-width: 1440px;
             padding-top: 2rem;
@@ -4830,14 +4838,21 @@ def navigate_with_prefill(
     st.rerun()
 
 
+def _page_filter_key(page: str) -> str:
+    project_id = st.session_state.get("sel_project_id")
+    if project_id:
+        return f"_filters_{project_id}_{page}"
+    return f"_filters_{page}"
+
+
 def get_page_filters(page: str) -> dict:
     """Retrieve persisted filter state for a page."""
-    return st.session_state.get(f"_filters_{page}", {})
+    return st.session_state.get(_page_filter_key(page), {})
 
 
 def set_page_filters(page: str, filters: dict) -> None:
     """Persist filter state for a page so it survives navigation."""
-    st.session_state[f"_filters_{page}"] = filters
+    st.session_state[_page_filter_key(page)] = filters
 
 
 def render_sidebar(page_names: list[str] | None = None) -> str | None:
@@ -5366,4 +5381,3 @@ def render_ask_about_button(entity_type: str, entity_id: str, label: str) -> Non
             "prefill_query": f"Tell me about {label}",
             "prefill_context": f"{entity_type}:{entity_id}",
         })
-

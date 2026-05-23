@@ -80,7 +80,13 @@ Source: "assets\icon.ico";                 DestDir: "{app}\assets"
 Name: "{userappdata}\{#MyAppName}\data\db"
 Name: "{userappdata}\{#MyAppName}\data\uploads"
 Name: "{userappdata}\{#MyAppName}\data\library"
+Name: "{userappdata}\{#MyAppName}\data\logs"
 Name: "{userappdata}\{#MyAppName}\outputs"
+Name: "{userappdata}\{#MyAppName}\outputs\compare"
+Name: "{userappdata}\{#MyAppName}\outputs\tags"
+Name: "{userappdata}\{#MyAppName}\outputs\packs"
+Name: "{userappdata}\{#MyAppName}\outputs\citc"
+Name: "{userappdata}\{#MyAppName}\outputs\status_reports"
 
 [Icons]
 ; Start Menu — wscript.exe runs launcher.vbs silently (no terminal window)

@@ -16,10 +16,11 @@ set "PORT=8501"
 set "URL=http://localhost:%PORT%"
 
 REM ── Ensure data directories exist ─────────────────────────────────────────
-if not exist "%DATA_DIR%\db"   mkdir "%DATA_DIR%\db"
-if not exist "%DATA_DIR%\uploads" mkdir "%DATA_DIR%\uploads"
-if not exist "%DATA_DIR%\library" mkdir "%DATA_DIR%\library"
-if not exist "%OUTPUTS_DIR%"   mkdir "%OUTPUTS_DIR%"
+if not exist "%DATA_DIR%\db"       mkdir "%DATA_DIR%\db"
+if not exist "%DATA_DIR%\uploads"  mkdir "%DATA_DIR%\uploads"
+if not exist "%DATA_DIR%\library"  mkdir "%DATA_DIR%\library"
+if not exist "%DATA_DIR%\logs"     mkdir "%DATA_DIR%\logs"
+if not exist "%OUTPUTS_DIR%"       mkdir "%OUTPUTS_DIR%"
 
 REM ── If Streamlit already running, just open browser ───────────────────────
 netstat -an 2>nul | findstr ":%PORT% " | findstr "LISTENING" >nul 2>&1

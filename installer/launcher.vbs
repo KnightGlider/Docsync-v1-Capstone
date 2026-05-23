@@ -32,12 +32,17 @@ If Not bRunning Then
     sPython  = sAppDir & "\python\python.exe"
     sApp     = sAppDir & "\app\app.py"
 
+    ' No spaces around & — cmd.exe would treat the space as part of the var value
     sCmd = "cmd /c " & _
-           "set DATA_DIR="    & sDataDir & "\data"                & " & " & _
-           "set DB_PATH="     & sDataDir & "\data\db\docsync.sqlite" & " & " & _
-           "set OUTPUTS_DIR=" & sDataDir & "\outputs"             & " & " & _
+           "set DATA_DIR="    & sDataDir & "\data"                & "&" & _
+           "set DB_PATH="     & sDataDir & "\data\db\docsync.sqlite" & "&" & _
+           "set OUTPUTS_DIR=" & sDataDir & "\outputs"             & "&" & _
+           "set LOCAL_AI_ENABLED=true"                            & "&" & _
+           "set APP_ENV=production"                               & "&" & _
+           "set LOG_LEVEL=WARNING"                                & "&" & _
            """" & sPython & """ -m streamlit run """ & sApp & """" & _
-           " --server.headless true --server.port 8501 --server.address localhost"
+           " --server.headless true --server.port 8501 --server.address localhost" & _
+           " --browser.gatherUsageStats false --logger.level warning"
 
     ' SW_HIDE = 0 — no terminal window
     oShell.Run sCmd, 0, False
