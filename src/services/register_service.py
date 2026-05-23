@@ -1577,8 +1577,8 @@ def save_equipment_facts_for_document(
                     "value": value,
                     "unit": unit,
                     "evidence": str(row.get("evidence") or "").strip()[:320] or None,
-                    "source": "manual_review",
-                    "confidence": 1.0,
+                    "source": str(row.get("source") or "manual_review"),
+                    "confidence": float(row.get("confidence") if row.get("confidence") is not None else 1.0),
                     "created_at": now,
                 }
             )
@@ -1592,7 +1592,7 @@ def save_equipment_facts_for_document(
                 "filename": doc["filename"],
                 "fact_count": len(cleaned),
                 "equipment_count": len(cleaned),
-                "source": "manual_review",
+                "source": str(rows[0].get("source") or "manual_review") if rows else "manual_review",
             },
             correlation_id=correlation_id,
             conn=conn,
