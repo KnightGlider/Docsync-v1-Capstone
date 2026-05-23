@@ -333,7 +333,8 @@ def _render_data_freshness(project_id: str) -> None:
     def _age(events):
         if not events:
             return "Never"
-        ts = (events[0].occurred_at or "")[:10]
+        occ = events[0].occurred_at
+        ts = occ.strftime("%Y-%m-%d") if occ else "Unknown"
         return ts or "Unknown"
 
     st.markdown("**Data freshness**")
