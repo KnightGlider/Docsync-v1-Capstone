@@ -49,3 +49,19 @@ Thumbs.db
 
 # Claude Code local session state
 .claude/
+
+# Installer build artifacts (large binaries — rebuild with installer/prepare_build.bat)
+installer/build/python/
+installer/build/wheels/
+installer/build/output/
+
+# Temp pytest working directories
+.pytest_tmp*/
+
+# Codex working directories / test screenshots
+.codex_tmp/
+
+# RuVector / agent databases
+*.rvf
+*.rvf.lock
+ruvector.db

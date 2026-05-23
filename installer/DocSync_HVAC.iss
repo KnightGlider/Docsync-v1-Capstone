@@ -45,7 +45,7 @@ CreateUninstallRegKey=yes
 Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Tasks]
-Name: "desktopicon"; Description: "Create a &desktop shortcut"; GroupDescription: "Additional icons:"; Flags: checked
+Name: "desktopicon"; Description: "Create a &desktop shortcut"; GroupDescription: "Additional icons:"
 
 [Files]
 ; ── Bundled Python 3.13 embeddable ───────────────────────────────────────────
@@ -103,7 +103,7 @@ Filename: "{app}\launch.bat"; \
 
 [UninstallRun]
 ; Kill any running instance before uninstall
-Filename: "{app}\stop_docsync.bat"; Flags: runhidden waituntilterminated
+Filename: "{app}\stop_docsync.bat"; RunOnceId: "StopDocSync"; Flags: runhidden waituntilterminated
 
 ; ─────────────────────────────────────────────────────────────────────────────
 ; CUSTOM AI SETUP WIZARD PAGE  (Pascal code)
@@ -186,11 +186,18 @@ end;
 // ── Copy command button handler ──────────────────────────────────────────────
 
 procedure BtnCopyClick(Sender: TObject);
+var
+  ResultCode: Integer;
+  Cmd: String;
 begin
-  Clipboard.AsText := 'ollama pull ' + RecommendedModel;
+  Cmd := 'ollama pull ' + RecommendedModel;
+  // Copy to clipboard via cmd /c echo | clip
+  Exec(ExpandConstant('{sys}\cmd.exe'),
+       '/c echo ' + Cmd + '| clip',
+       '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
   MsgBox('Copied to clipboard!' + #13#10 + #13#10 +
          'Run this in a terminal after installing Ollama:' + #13#10 +
-         '  ollama pull ' + RecommendedModel,
+         '  ' + Cmd,
          mbInformation, MB_OK);
 end;
 
@@ -272,7 +279,7 @@ end;
 procedure CreateAIPage;
 var
   y: Integer;
-  lblTitle, lblIntro, lblOllama: TLabel;
+  lblIntro, lblOllama: TLabel;
 begin
   AIPage := CreateCustomPage(
     wpSelectDir,

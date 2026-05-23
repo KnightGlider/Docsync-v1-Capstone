@@ -609,6 +609,43 @@ this pass:
   documented in `docs/ANTIGRAVITY_WAVE3_INSTRUCTIONS.md` for Antigravity agent.
   Schema-gated items flagged 🔴 NEEDS SCHEMA require Claude involvement first.
 
+- **Codex defect-audit fixes applied (2026-05-23).** Review findings from the
+  final bug pass were fixed across persistence, audit, and UI state: managed
+  upload filenames are path-sanitised, attachment/document/compare/weekly-note
+  artifact failures roll back or clean up matching DB/audit state, compare facts
+  preserve source/confidence provenance, commissioning checklist result saves now
+  emit `comm_session_result`, Project Knowledge source caching invalidates on
+  audit changes, lookup cache busting uses audit count + timestamp instead of
+  random IDs, project-scoped widget keys prevent stale filters, and tag/legacy
+  commissioning wizard state clears on project switch. Focused verification:
+  150 service regressions + 10 UI regressions passed. Final full suite:
+  639 passed / 2 skipped.
+
+- **Bug audit & 13-fix pass (2026-05-23).** 4 parallel subagents audited the
+  full codebase; 13 confirmed bugs fixed in one commit (8d30f84):
+  - CRITICAL: commissioning CITC download guard (missing file → graceful error
+    instead of crash); `rfi_service.patch_rfi` renamed to `.patch` in UI calls;
+    project-knowledge action approval row iteration fixed (iterrows not iter);
+    tender temp-file unlink guard (UnboundLocalError → safe cleanup).
+  - HIGH: `batch_update` cross-project scope added `project_id` WHERE clause on
+    rfi/defect/action services; equipment-documents RFI prefill keys corrected.
+  - MEDIUM: `weekly_checkin_service` conflict row Pydantic model field access
+    (`.attribute`, `.detected_at` not `.get()`); migrations added `_ensure_*`
+    guards for `action_items`, `equipment_conflict_records`,
+    `equipment_canonical_values`; `chat_bubble` and `compare_ignored_changes`
+    session keys namespaced by `project_id`; register Save-All respects Keep
+    filter; tags wizard `iterdir()` race condition guarded; config `float()`
+    crash on empty env var fixed.
+
+- **Windows installer built (2026-05-23).** `installer/` scaffold compiled to
+  `DocSync_HVAC_Setup_v1.0.0.exe` (104 MB) via Inno Setup 7. Bundles Python
+  3.13 embeddable + 56 pre-downloaded dependency wheels (no internet required
+  at install time). Custom wizard page auto-detects GPU VRAM and recommends
+  the matching Ollama/Gemma model. Installs to `%LOCALAPPDATA%\DocSync HVAC\`,
+  user data in `%APPDATA%\DocSync HVAC\` (survives reinstalls/updates).
+  Build artifact is gitignored (`installer/build/`); rebuild with
+  `installer/prepare_build.bat` then compile `installer/DocSync_HVAC.iss`.
+
 Items deliberately deferred (with rationale) are listed in
 `AUDIT_AND_REMEDIATION.md §3` — most importantly the audit-first FS
 ordering refactor for `tag_service.approve`,

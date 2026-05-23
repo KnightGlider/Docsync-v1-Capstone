@@ -1,7 +1,7 @@
 @echo off
 REM ── DocSync HVAC — Build Preparation ─────────────────────────────────────
 REM Run this ONCE before compiling the Inno Setup installer.
-REM Requires: internet connection, Python 3.13 on PATH, Inno Setup 6 installed.
+REM Requires: internet connection, Python 3.13 on PATH, Inno Setup 7 installed.
 REM
 REM What it does:
 REM   1. Downloads Python 3.13 embeddable (Windows x64)
@@ -92,9 +92,9 @@ echo ============================================================
 echo  Build preparation complete!
 echo.
 echo  Next steps:
-echo  1. Add your icon to:  installer\assets\icon.ico
-echo  2. Open Inno Setup 6 and compile:  installer\DocSync_HVAC.iss
-echo     OR run:  "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" DocSync_HVAC.iss
+echo  1. Icons are ready in installer\assets\
+echo  2. Open Inno Setup 7 and compile:  installer\DocSync_HVAC.iss
+echo     OR run:  "C:\Program Files (x86)\Inno Setup 7\ISCC.exe" DocSync_HVAC.iss
 echo  3. Installer will be created in:   installer\build\output\
 echo ============================================================
 pause

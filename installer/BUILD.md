@@ -4,7 +4,7 @@
 
 | Tool | Download |
 |------|----------|
-| **Inno Setup 6** | https://jrsoftware.org/isdl.php |
+| **Inno Setup 7** | https://jrsoftware.org/isdl.php |
 | **Internet connection** | For `prepare_build.bat` only — the final installer works offline |
 
 Python and all dependencies are bundled automatically.
@@ -41,13 +41,13 @@ Takes 5–10 minutes. Only needed once (or when updating dependencies).
 ## Step 3 — Compile the installer
 
 **Option A — GUI:**
-1. Open Inno Setup 6
+1. Open Inno Setup 7
 2. File → Open → `installer/DocSync_HVAC.iss`
 3. Build → Compile (F9)
 
 **Option B — Command line:**
 ```bat
-"C:\Program Files (x86)\Inno Setup 6\ISCC.exe" installer\DocSync_HVAC.iss
+"C:\Program Files (x86)\Inno Setup 7\ISCC.exe" installer\DocSync_HVAC.iss
 ```
 
 Output: `installer/build/output/DocSync_HVAC_Setup_v1.0.0.exe` (~300–400 MB)
