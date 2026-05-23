@@ -88,6 +88,15 @@ def test_blank_item_name_rejected(project_id):
         procurement_service.plan(project_id, req)
 
 
+def test_duplicate_item_name_rejected(project_id):
+    req = ProcurementPlanRequest(
+        items=[_item(name="AHU-1"), _item(name="ahu-1 ")],
+        cashflow_events=[],
+    )
+    with pytest.raises(ValidationError):
+        procurement_service.plan(project_id, req)
+
+
 # ---------- FR-8.2: order_by_date ------------------------------------------
 
 

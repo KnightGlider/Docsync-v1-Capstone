@@ -78,7 +78,7 @@ _FRIENDLY_SUMMARIES = {
     "document_upload": lambda p: f"Document uploaded: {p.get('filename','')}",
     "equipment_canonical_set": lambda p: f"Canonical value set: {p.get('equipment_tag','')} {p.get('attribute','')} = {p.get('value','')}",
     "tag_approve": lambda p: f"Tag reconciliation approved: {p.get('approved_count','')} mappings",
-    "compare_run": lambda p: f"Revision compare run",
+    "compare_run": lambda p: "Revision compare run",
     "ai_assist": lambda p: f"AI assisted: {p.get('task','')} ({p.get('model','')})",
     "rollback": lambda p: f"Rollback: {p.get('event_type','')} event {p.get('target_audit_id','')}",
 }
@@ -422,8 +422,9 @@ def render() -> None:
             hide_index=True,
         )
         if st.button("📥 Export filtered events as CSV", key="audit_export_csv"):
-            import pandas as pd
             import io
+
+            import pandas as pd
             rows_to_export = []
             for e in events:
                 occurred_str = ""

@@ -2046,7 +2046,7 @@ def parse_itp_draft(content: str) -> dict[str, Any]:
     }
 
 
-_ALLOWED_CONFIDENCE = {"high", "medium", "low"}
+_ALLOWED_CONFIDENCE_LOWER = {"high", "medium", "low"}
 
 
 def parse_equipment_facts_extract(response: str) -> list[dict]:
@@ -2085,7 +2085,7 @@ def parse_equipment_facts_extract(response: str) -> list[dict]:
         unit_raw = raw.get("unit")
         unit = str(unit_raw).strip().upper() if unit_raw else None
         confidence_raw = str(raw.get("confidence") or "medium").strip().lower()
-        confidence = confidence_raw if confidence_raw in _ALLOWED_CONFIDENCE else "medium"
+        confidence = confidence_raw if confidence_raw in _ALLOWED_CONFIDENCE_LOWER else "medium"
         out.append({
             "tag": tag,
             "attribute": attribute,

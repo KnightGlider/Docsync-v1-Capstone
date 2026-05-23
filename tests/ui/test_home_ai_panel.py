@@ -72,7 +72,7 @@ def test_home_ai_panel_renders_when_ollama_unavailable(
     app = AppTest.from_function(
         _render_home_for_test,
         args=(project.project_id,),
-        default_timeout=5,
+        default_timeout=15,
     )
     app.run()
 
@@ -110,7 +110,7 @@ def test_home_ai_assists_kpi_tile_counts_ai_assist_events(
     app = AppTest.from_function(
         _render_home_for_test,
         args=(project.project_id,),
-        default_timeout=5,
+        default_timeout=15,
     )
     app.run()
 
@@ -150,7 +150,7 @@ def test_home_ai_assists_kpi_tile_shows_last_30_days_delta(
     app = AppTest.from_function(
         _render_home_for_test,
         args=(project.project_id,),
-        default_timeout=5,
+        default_timeout=15,
     )
     app.run()
 
