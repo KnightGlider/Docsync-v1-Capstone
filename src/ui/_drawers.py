@@ -4,8 +4,144 @@ from __future__ import annotations
 
 import streamlit as st
 
-from src.services import tag_360_service
+from src import config
+from src.services import equipment_notes_service, tag_360_service
 from src.ui._components import navigate_with_prefill, status_badge
+
+
+def _render_history_notes_tab(project_id: str, tag: str, data: dict) -> None:
+    """Render the History & Notes tab inside Equipment 360°."""
+    # ── Notes ────────────────────────────────────────────────────────────
+    st.subheader("Notes")
+    notes = equipment_notes_service.list_notes(project_id, tag)
+    if notes:
+        for note in notes:
+            cols = st.columns([6, 1])
+            cols[0].markdown(
+                f"**{note['actor']}** — {note['created_at'][:10]}  \n{note['note_text']}"
+            )
+            if cols[1].button("🗑", key=f"del_note_{note['note_id']}", help="Delete note"):
+                equipment_notes_service.delete_note(
+                    project_id, note["note_id"], actor=config.settings.default_actor
+                )
+                st.rerun()
+    else:
+        st.caption("No notes yet.")
+
+    with st.form(key=f"add_note_form_{tag}", clear_on_submit=True):
+        new_note = st.text_area(
+            "Add a note",
+            height=80,
+            label_visibility="collapsed",
+            placeholder="Write a lifecycle note…",
+        )
+        if st.form_submit_button("Add note") and new_note.strip():
+            equipment_notes_service.add_note(
+                project_id, tag, new_note.strip(), actor=config.settings.default_actor
+            )
+            st.rerun()
+
+    st.divider()
+
+    # ── Unified Timeline ──────────────────────────────────────────────────
+    st.subheader("Unified Timeline")
+    timeline_events: list[dict] = []
+
+    for note in notes:
+        timeline_events.append({
+            "date": note["created_at"][:10],
+            "icon": "📝",
+            "summary": f"Note ({note['actor']}): {note['note_text'][:60]}",
+        })
+    for rfi in (data.get("rfis") or []):
+        timeline_events.append({
+            "date": (rfi.get("raised_date") or rfi.get("created_at") or "")[:10],
+            "icon": "🔵",
+            "summary": f"RFI: {rfi.get('title', '?')} [{rfi.get('status', '?')}]",
+        })
+    for defect in (data.get("defects") or []):
+        timeline_events.append({
+            "date": (defect.get("raised_date") or defect.get("created_at") or "")[:10],
+            "icon": "🔴",
+            "summary": (
+                f"Defect: {(defect.get('description') or '')[:50]} "
+                f"[{defect.get('severity', '?')}]"
+            ),
+        })
+    for action in (data.get("actions") or []):
+        timeline_events.append({
+            "date": (action.get("created_at") or "")[:10],
+            "icon": "⚡",
+            "summary": f"Action: {action.get('title', '?')} [{action.get('status', '?')}]",
+        })
+    for run in (data.get("compare_runs") or []):
+        timeline_events.append({
+            "date": (run.get("created_at") or "")[:10],
+            "icon": "🔄",
+            "summary": f"Compare run [{run.get('text_diff_status', '?')}]",
+        })
+
+    timeline_events.sort(key=lambda e: e["date"] or "")
+
+    if timeline_events:
+        for ev in timeline_events:
+            st.markdown(
+                f"`{ev['date'] or '—'}` &nbsp; {ev['icon']} &nbsp; {ev['summary']}",
+                unsafe_allow_html=True,
+            )
+    else:
+        st.caption("No events recorded for this tag yet.")
+
+    st.divider()
+
+    # ── AI Sign-off Summary ───────────────────────────────────────────────
+    st.subheader("AI Sign-off Summary")
+    ai_key = f"tag360_ai_summary_{tag}"
+    _ai_avail = False
+    try:
+        from src.services import local_ai_service as _lai
+        _ai_avail = _lai.is_available()
+    except Exception:
+        pass
+
+    if _ai_avail:
+        if st.button("Generate sign-off summary", key=f"gen_summary_{tag}"):
+            from src.services import ai_workflow_service as _aiwf
+            context = {
+                "equipment_tag": tag,
+                "canonical": data.get("canonical") or [],
+                "conflicts": data.get("conflicts") or [],
+                "document_facts": data.get("document_facts") or [],
+                "rfis": data.get("rfis") or [],
+                "defects": data.get("defects") or [],
+                "actions": data.get("actions") or [],
+                "compare_runs": data.get("compare_runs") or [],
+                "notes": notes,
+            }
+            with st.spinner("Generating…"):
+                try:
+                    result = _aiwf.equipment_lifecycle_summary(
+                        project_id, context, actor=config.settings.default_actor
+                    )
+                    summary = _aiwf.parse_lifecycle_summary(result.content)
+                    st.session_state[ai_key] = summary
+                except Exception as exc:
+                    st.warning(f"AI unavailable: {exc}")
+
+        if ai_key in st.session_state:
+            st.caption("Draft — review before using")
+            st.text_area(
+                "Sign-off summary draft",
+                value=st.session_state[ai_key],
+                height=200,
+                key=f"summary_edit_{tag}",
+                label_visibility="collapsed",
+            )
+    else:
+        st.info(
+            "Local AI is not available. Start Ollama to generate sign-off summaries.",
+            icon="🤖",
+        )
 
 
 @st.dialog("Equipment 360°", width="large")
@@ -47,8 +183,8 @@ def show_tag_360(project_id: str, tag: str) -> None:
         st.error(f"⚠ {len(conflicts)} open conflict(s)")
 
     # Main tabs
-    tab_vals, tab_docs, tab_rfi_def, tab_act_cmp = st.tabs(
-        ["Values", "Documents", "RFIs & Defects", "Actions & Compare"]
+    tab_vals, tab_docs, tab_rfi_def, tab_act_cmp, tab_hist = st.tabs(
+        ["Values", "Documents", "RFIs & Defects", "Actions & Compare", "History & Notes"]
     )
 
     # Tab 1: Values (canonical + conflicts + all facts)
@@ -155,6 +291,10 @@ def show_tag_360(project_id: str, tag: str) -> None:
                     )
             else:
                 st.info("No compare runs for this project.")
+
+    # Tab 5: History & Notes
+    with tab_hist:
+        _render_history_notes_tab(project_id, tag, data)
 
     # Action bar: buttons to create/navigate
     st.divider()
