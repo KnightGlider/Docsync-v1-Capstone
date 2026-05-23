@@ -974,14 +974,14 @@ def _render_revision_chain(doc, project_id: str) -> None:
         all_docs = register_service.list_documents(project_id)
     except Exception:
         return
-    same_family = [d for d in all_docs if (getattr(d,"family_id",None) or d.get("family_id")) == family_id]
+    same_family = [d for d in all_docs if getattr(d, "family_id", None) == family_id]
     if len(same_family) <= 1:
         return
     with st.expander("🔗 Revision chain", expanded=False):
-        for d in sorted(same_family, key=lambda x: getattr(x,"current_rev",None) or x.get("current_rev","") or ""):
-            fname = getattr(d,"filename",None) or d.get("filename","")
-            rev = getattr(d,"current_rev",None) or d.get("current_rev","")
-            status = getattr(d,"status",None) or d.get("status","")
+        for d in sorted(same_family, key=lambda x: getattr(x, "current_rev", None) or ""):
+            fname = getattr(d, "filename", None) or ""
+            rev = getattr(d, "current_rev", None) or ""
+            status = getattr(d, "status", None) or ""
             status_val = status.value if hasattr(status, "value") else str(status)
             marker = "← current" if status_val == "For Construction" else ("← superseded" if status_val == "Superseded" else "")
             st.write(f"  • {fname} ({rev}) {marker}")
