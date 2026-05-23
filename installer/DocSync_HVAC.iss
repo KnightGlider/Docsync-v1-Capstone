@@ -62,8 +62,12 @@ Source: "{#MyAppDir}\src\*";               DestDir: "{app}\app\src"; \
     Flags: recursesubdirs createallsubdirs ignoreversion
 Source: "{#MyAppDir}\.streamlit\*";        DestDir: "{app}\app\.streamlit"; \
     Flags: recursesubdirs createallsubdirs ignoreversion
+; App logo (used as favicon — shows in Edge app-mode taskbar button)
+Source: "{#MyAppDir}\assets\logo.png";     DestDir: "{app}\app\assets"; \
+    Flags: ignoreversion
 
 ; ── Launcher scripts ──────────────────────────────────────────────────────────
+Source: "launcher.vbs";                    DestDir: "{app}"
 Source: "launch.bat";                      DestDir: "{app}"
 Source: "stop_docsync.bat";               DestDir: "{app}"
 Source: "setup_python.bat";               DestDir: "{app}"
@@ -79,15 +83,22 @@ Name: "{userappdata}\{#MyAppName}\data\library"
 Name: "{userappdata}\{#MyAppName}\outputs"
 
 [Icons]
-; Start Menu (userprograms = current user's Start Menu, no admin required)
-Name: "{userprograms}\{#MyAppName}";      Filename: "{app}\launch.bat"; \
-    WorkingDir: "{app}"; IconFilename: "{app}\assets\icon.ico"
-Name: "{userprograms}\Stop {#MyAppName}"; Filename: "{app}\stop_docsync.bat"; \
+; Start Menu — wscript.exe runs launcher.vbs silently (no terminal window)
+Name: "{userprograms}\{#MyAppName}"; \
+    Filename: "{sys}\wscript.exe"; \
+    Parameters: """{app}\launcher.vbs"""; \
+    WorkingDir: "{app}"; \
+    IconFilename: "{app}\assets\icon.ico"
+Name: "{userprograms}\Stop {#MyAppName}"; \
+    Filename: "{app}\stop_docsync.bat"; \
     WorkingDir: "{app}"
 Name: "{userprograms}\Uninstall {#MyAppName}"; Filename: "{uninstallexe}"
-; Desktop (userdesktop = current user's desktop, no admin required)
-Name: "{userdesktop}\{#MyAppName}";       Filename: "{app}\launch.bat"; \
-    WorkingDir: "{app}"; IconFilename: "{app}\assets\icon.ico"; \
+; Desktop shortcut — same silent launcher with logo icon
+Name: "{userdesktop}\{#MyAppName}"; \
+    Filename: "{sys}\wscript.exe"; \
+    Parameters: """{app}\launcher.vbs"""; \
+    WorkingDir: "{app}"; \
+    IconFilename: "{app}\assets\icon.ico"; \
     Tasks: desktopicon
 
 [Run]
@@ -96,10 +107,12 @@ Filename: "{app}\setup_python.bat"; \
     Description: "Setting up Python environment (first time only)..."; \
     Flags: runhidden waituntilterminated
 
-; Optional: launch app immediately after install
-Filename: "{app}\launch.bat"; \
+; Optional: launch app immediately after install (silent — no terminal)
+Filename: "{sys}\wscript.exe"; \
+    Parameters: """{app}\launcher.vbs"""; \
+    WorkingDir: "{app}"; \
     Description: "Launch {#MyAppName} now"; \
-    Flags: nowait postinstall skipifsilent shellexec
+    Flags: nowait postinstall skipifsilent
 
 [UninstallRun]
 ; Kill any running instance before uninstall

@@ -7,6 +7,8 @@ As register/compare/tags/commissioning/procurement/audit ship, add them to
 
 from __future__ import annotations
 
+import pathlib
+
 import streamlit as st
 
 from src.infrastructure.logging_utils import get_logger
@@ -65,9 +67,17 @@ PAGES = {
 
 
 def main() -> None:
+    # Use the app logo as the browser/window favicon when available
+    _logo_path = pathlib.Path(__file__).parent / "assets" / "logo.png"
+    try:
+        from PIL import Image as _PILImage  # transitive dep via streamlit
+        _page_icon: object = _PILImage.open(_logo_path) if _logo_path.exists() else "🏗️"
+    except Exception:
+        _page_icon = "🏗️"
+
     st.set_page_config(
-        page_title="DocSync Scheduler",
-        page_icon="📁",
+        page_title="DocSync HVAC",
+        page_icon=_page_icon,
         layout="wide",
         initial_sidebar_state="auto",
     )
