@@ -806,6 +806,24 @@ action_items = Table(
     Index("ix_action_items_source_compare", "source_compare_id"),
 )
 
+
+equipment_notes = Table(
+    "equipment_notes",
+    metadata,
+    Column("note_id", Text, primary_key=True),
+    Column(
+        "project_id",
+        Text,
+        ForeignKey("projects.project_id", ondelete="CASCADE"),
+        nullable=False,
+    ),
+    Column("equipment_tag", Text, nullable=False),
+    Column("note_text", Text, nullable=False),
+    Column("actor", Text, nullable=False),
+    Column("created_at", Text, nullable=False),
+    Index("ix_equipment_notes_project_tag", "project_id", "equipment_tag"),
+)
+
 # --- saved_views -----------------------------------------------------------
 
 saved_views = Table(

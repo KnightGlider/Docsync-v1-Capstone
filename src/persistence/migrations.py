@@ -6,10 +6,38 @@ Architecture §7.5 — authoritative DDL lives in schema.py; this module just ru
 
 from __future__ import annotations
 
+import sqlalchemy as sa
 from sqlalchemy import Engine, inspect, text
 
 from src.persistence.db import get_engine
 from src.persistence.schema import metadata
+
+
+def _ensure_equipment_notes(engine: Engine) -> None:
+    """Create equipment_notes table if it does not exist (idempotent)."""
+    if "equipment_notes" in inspect(engine).get_table_names():
+        return
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                """
+            CREATE TABLE IF NOT EXISTS equipment_notes (
+                note_id    TEXT PRIMARY KEY,
+                project_id TEXT NOT NULL REFERENCES projects(project_id) ON DELETE CASCADE,
+                equipment_tag TEXT NOT NULL,
+                note_text  TEXT NOT NULL,
+                actor      TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            )
+            """
+            )
+        )
+        conn.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS ix_equipment_notes_project_tag "
+                "ON equipment_notes (project_id, equipment_tag)"
+            )
+        )
 
 
 def apply_migrations(engine: Engine | None = None) -> None:
@@ -29,6 +57,7 @@ def apply_migrations(engine: Engine | None = None) -> None:
     _ensure_compare_runs_tags_mentioned(engine)
     _ensure_saved_views(engine)
     _ensure_project_last_seen(engine)
+    _ensure_equipment_notes(engine)
 
 
 def _ensure_document_ai_priority(engine: Engine) -> None:

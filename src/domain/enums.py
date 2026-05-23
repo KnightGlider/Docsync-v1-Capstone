@@ -121,3 +121,5 @@ class EventType(StrEnum):
     AI_ASSIST = "ai_assist"
     ROLLBACK = "rollback"
     STATUS_REPORT_EXPORT = "status_report_export"
+    EQUIPMENT_NOTE_ADD = "equipment_note_add"
+    EQUIPMENT_NOTE_DELETE = "equipment_note_delete"
