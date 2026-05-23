@@ -79,14 +79,14 @@ Name: "{userappdata}\{#MyAppName}\data\library"
 Name: "{userappdata}\{#MyAppName}\outputs"
 
 [Icons]
-; Start Menu
-Name: "{group}\{#MyAppName}";             Filename: "{app}\launch.bat"; \
+; Start Menu (userprograms = current user's Start Menu, no admin required)
+Name: "{userprograms}\{#MyAppName}";      Filename: "{app}\launch.bat"; \
     WorkingDir: "{app}"; IconFilename: "{app}\assets\icon.ico"
-Name: "{group}\Stop {#MyAppName}";        Filename: "{app}\stop_docsync.bat"; \
+Name: "{userprograms}\Stop {#MyAppName}"; Filename: "{app}\stop_docsync.bat"; \
     WorkingDir: "{app}"
-Name: "{group}\Uninstall {#MyAppName}";   Filename: "{uninstallexe}"
-; Desktop
-Name: "{commondesktop}\{#MyAppName}";     Filename: "{app}\launch.bat"; \
+Name: "{userprograms}\Uninstall {#MyAppName}"; Filename: "{uninstallexe}"
+; Desktop (userdesktop = current user's desktop, no admin required)
+Name: "{userdesktop}\{#MyAppName}";       Filename: "{app}\launch.bat"; \
     WorkingDir: "{app}"; IconFilename: "{app}\assets\icon.ico"; \
     Tasks: desktopicon
 
