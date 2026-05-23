@@ -83,6 +83,8 @@ class AiWorkflowTask(StrEnum):
     WEEKLY_TIMELINE_SYNC = "weekly_timeline_sync"
     CITC_GAP_FILL = "citc_gap_fill"
     ITP_DRAFT = "itp_draft"
+    EQUIPMENT_FACT_EXTRACT = "equipment_fact_extract"
+    EQUIPMENT_LIFECYCLE_SUMMARY = "equipment_lifecycle_summary"
 
 
 # Tasks that include full document text need a larger Ollama context window.
@@ -95,6 +97,7 @@ _DOCUMENT_TASKS = {
     AiWorkflowTask.SCOPE_CHECKLIST_EXTRACT,
     AiWorkflowTask.SUPPLIER_QUOTE_COMPARISON,
     AiWorkflowTask.TIMELINE_IMPORT,
+    AiWorkflowTask.EQUIPMENT_FACT_EXTRACT,
 }
 _DOCUMENT_NUM_CTX = 16384  # 16k tokens — double default, avoids OOM on modest hardware
 
@@ -111,6 +114,7 @@ _STREAMABLE_TASKS = {
     AiWorkflowTask.WEEKLY_CHECKIN_DRAFT,
     AiWorkflowTask.CITC_GAP_FILL,
     AiWorkflowTask.ITP_DRAFT,
+    AiWorkflowTask.EQUIPMENT_LIFECYCLE_SUMMARY,
 }
 
 
@@ -784,6 +788,43 @@ _TASK_PROMPTS: dict[AiWorkflowTask, str] = {
         "human reviewer decides what is saved. Reply with the JSON object only, "
         "starting with '{'."
     ),
+    AiWorkflowTask.EQUIPMENT_FACT_EXTRACT: (
+        "You are an HVAC documentation analyst extracting equipment specifications "
+        "from raw document text. The context contains 'document_text' (raw extracted "
+        "text) and 'known_tags' (list of equipment tags present in this project).\n\n"
+        "Rules:\n"
+        "- Only extract facts for tags that appear in known_tags. Never invent tags.\n"
+        "- Only extract values that are explicitly stated in the text. Never guess.\n"
+        "- confidence must be exactly 'high', 'medium', or 'low'.\n"
+        "  high = value clearly paired with tag on same line.\n"
+        "  medium = value is near the tag but requires inference.\n"
+        "  low = association is ambiguous.\n"
+        "- Common attributes: supply_airflow, return_airflow, cooling_capacity_kw, "
+        "heating_capacity_kw, motor_kw, refrigerant_type.\n"
+        "- unit must be the raw unit string from the text (e.g. 'L/S', 'kW') or "
+        "omit the field if no unit appears.\n\n"
+        "Return STRICT JSON only -- no Markdown, no commentary, no code fences.\n"
+        "Schema: [{\"tag\": str, \"attribute\": str, \"value\": str, \"unit\": str|null, "
+        "\"confidence\": \"high\"|\"medium\"|\"low\"}]\n"
+        "Return [] if nothing can be extracted with confidence."
+    ),
+    AiWorkflowTask.EQUIPMENT_LIFECYCLE_SUMMARY: (
+        "You are an HVAC commissioning engineer writing a sign-off narrative for "
+        "one piece of equipment. You are given its canonical values, conflicts, "
+        "document facts, open RFIs, defects, actions, compare-run mentions, and "
+        "lifecycle notes.\n\n"
+        "Write approximately 150 words covering:\n"
+        "1. Confirmed specifications (from canonical values and facts).\n"
+        "2. Outstanding issues (open RFIs, defects, actions).\n"
+        "3. Warranty and defect considerations if any defects are present.\n"
+        "4. Current state and readiness for commissioning sign-off.\n\n"
+        "Rules:\n"
+        "- Write in plain English paragraphs, not bullet points.\n"
+        "- Use dd/mm/yyyy for any dates. Use $ AUD for costs.\n"
+        "- Do not fabricate values not present in the context.\n"
+        "- Label the output 'DRAFT — review before using'.\n"
+        "- Do not claim to have saved, recorded, or approved anything."
+    ),
 }
 
 _RESPONSE_CONTRACT = (
@@ -1271,6 +1312,45 @@ def itp_draft(
         )
         return _empty_itp_draft("Local AI unavailable")
     return parse_itp_draft(result.content)
+
+
+def equipment_fact_extract(
+    project_id: str,
+    context: Mapping[str, Any],
+    actor: str = "local_user",
+) -> AiWorkflowResult:
+    """Extract equipment facts from document text.
+
+    context must include 'document_text' (str) and 'known_tags' (list[str]).
+    Call parse_equipment_facts_extract() on result.content.
+    Draft-only: AI never writes facts without user approval.
+    """
+    return run_task(
+        project_id,
+        AiWorkflowTask.EQUIPMENT_FACT_EXTRACT,
+        context,
+        actor=actor,
+    )
+
+
+def equipment_lifecycle_summary(
+    project_id: str,
+    context: Mapping[str, Any],
+    actor: str = "local_user",
+) -> AiWorkflowResult:
+    """Generate a commissioning sign-off narrative for one equipment tag.
+
+    context = {canonical, conflicts, document_facts, rfis, defects,
+               actions, compare_runs, notes}
+    Call parse_lifecycle_summary() on result.content.
+    Draft-only: output is never auto-saved.
+    """
+    return run_task(
+        project_id,
+        AiWorkflowTask.EQUIPMENT_LIFECYCLE_SUMMARY,
+        context,
+        actor=actor,
+    )
 
 
 _ALLOWED_TASK_TRADES = {
@@ -1964,6 +2044,65 @@ def parse_itp_draft(content: str) -> dict[str, Any]:
         "custom_items": custom_items,
         "notes": _clean_text(payload.get("notes"), limit=300),
     }
+
+
+_ALLOWED_CONFIDENCE = {"high", "medium", "low"}
+
+
+def parse_equipment_facts_extract(response: str) -> list[dict]:
+    """Parse AI JSON array of equipment facts. Returns [] on any error. Never raises.
+
+    Each returned dict: {tag, attribute, value, unit, confidence, source="ai"}
+    confidence is normalised to "high"/"medium"/"low"; unknown values → "medium".
+    """
+    text = (response or "").strip()
+    if not text:
+        return []
+    text = _strip_json_fences(text)
+    try:
+        payload = json.loads(text)
+    except json.JSONDecodeError:
+        start, end = text.find("["), text.rfind("]")
+        if start == -1 or end == -1 or end <= start:
+            return []
+        try:
+            payload = json.loads(text[start: end + 1])
+        except json.JSONDecodeError:
+            return []
+    if not isinstance(payload, list):
+        return []
+    out: list[dict] = []
+    for raw in payload:
+        if not isinstance(raw, Mapping):
+            continue
+        tag = str(raw.get("tag") or "").strip().upper()
+        if not tag:
+            continue
+        attribute = str(raw.get("attribute") or "mentioned").strip() or "mentioned"
+        value = str(raw.get("value") or "").strip()
+        if not value:
+            continue
+        unit_raw = raw.get("unit")
+        unit = str(unit_raw).strip().upper() if unit_raw else None
+        confidence_raw = str(raw.get("confidence") or "medium").strip().lower()
+        confidence = confidence_raw if confidence_raw in _ALLOWED_CONFIDENCE else "medium"
+        out.append({
+            "tag": tag,
+            "attribute": attribute,
+            "value": value,
+            "unit": unit,
+            "confidence": confidence,
+            "source": "ai",
+        })
+    return out
+
+
+def parse_lifecycle_summary(response: str) -> str:
+    """Return cleaned lifecycle narrative. Falls back to 'No summary generated.' on empty."""
+    text = (response or "").strip()
+    if not text:
+        return "No summary generated."
+    return text
 
 
 def _load_json_payload(content: str, *, expected: str) -> Any:
