@@ -49,6 +49,7 @@ from src.services import (
     register_service,
 )
 from src.ui import _ai
+from src.ui._drawers import show_tag_360
 
 _TEMPLATE_DIR = Path(config.settings.data_dir) / "templates" / "commissioning"
 _REFRIG_TYPES = ("R32", "R410A", "R134a", "R290", "R744 (CO₂)", "Other")
@@ -843,6 +844,16 @@ def _render_fill_session(session_id: str) -> None:
                         comment=cmt.strip() or None,
                     )
                     st.rerun()
+
+            # Equipment history shortcut
+            _item_eq_tag = (item.get("equipment_tag") or "").strip()
+            if _item_eq_tag:
+                if st.button(
+                    "📋 View equipment history",
+                    key=f"eq_hist_{iid}",
+                    help=f"Open Equipment 360° for {_item_eq_tag}",
+                ):
+                    show_tag_360(sess["project_id"], _item_eq_tag.upper())
 
 
 # ============================================================= TAB 3: Attachments
